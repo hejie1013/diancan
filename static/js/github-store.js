@@ -124,11 +124,16 @@
 
   async function cats() {
     if (CATS) return CATS;
+    if (window.__CATS__) { CATS = window.__CATS__; return CATS; }
     CATS = (await jget("data/index/cats.json")) || (await manifest());
     return CATS;
   }
   async function manifest() {
     if (MANIFEST) return MANIFEST;
+    if (window.__MANIFEST__) {
+      MANIFEST = window.__MANIFEST__;
+      return MANIFEST;
+    }
     MANIFEST = (await jget("data/index/manifest.json")) || EMPTY_MANIFEST;
     if (!MANIFEST.all) MANIFEST = EMPTY_MANIFEST;
     return MANIFEST;

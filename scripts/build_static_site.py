@@ -69,7 +69,7 @@ REPLACEMENTS: list[tuple[str, str]] = [
 
 FORBIDDEN = ['href="/', 'src="/', 'location.href = "/']
 
-CARD_SHARD = 5000   # 每片卡片数
+CARD_SHARD = 1000   # 每片卡片数（与每页 24 条匹配：单页只需 ~30KB）
 LOOKUP_BUCKETS = 512   # id -> 卡片 分桶数（取模，避免 id 稀疏产生几万个小文件）
 DETAIL_BUCKETS = 1024  # 详情分桶数（与 scripts/enrich.py 保持一致）
 
@@ -430,6 +430,18 @@ def build_data(out: str, items: list[dict], details: dict) -> dict:
     }
 
 
+def inject_data(out: str, summary: dict, manifest: dict) -> None:
+    """把分类摘要与分片清单内联进每个页面：首屏不用再等两次请求。"""
+    tag = "<script>window.__CATS__=" + json.dumps(summary, ensure_ascii=False, separators=(",", ":")) + \
+        ";window.__MANIFEST__=" + json.dumps(manifest, ensure_ascii=False, separators=(",", ":")) + ";</script>\n  "
+    for page in PAGES:
+        path = os.path.join(out, page)
+        text = open(path, encoding="utf-8").read()
+        text = text.replace(STORE_TAG, tag + STORE_TAG, 1)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="构建 GitHub Pages 站点")
     p.add_argument("--out", default="site")
@@ -481,6 +493,11 @@ def main() -> int:
     # 有标题的排前面：浏览体验优先
     items.sort(key=lambda x: (0 if _titled(x) else 1, x["id"]))
     stats = build_data(out, items, details)
+
+    # 分类摘要 + 分片清单内联进页面，省掉首屏两次请求
+    summary = json.load(open(os.path.join(out, "data/index/cats.json"), encoding="utf-8"))
+    manifest = json.load(open(os.path.join(out, "data/index/manifest.json"), encoding="utf-8"))
+    inject_data(out, summary, manifest)
 
     src_img = os.path.join(STATIC, "images", "recipes")
     dst_img = os.path.join(out, "static", "images", "recipes")
