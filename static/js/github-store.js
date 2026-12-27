@@ -21,7 +21,6 @@
   "use strict";
 
   var CFG = { owner: "liziwei626", repo: "diancan", branch: "main" };
-  var RAW_BASE = "https://raw.githubusercontent.com/" + CFG.owner + "/" + CFG.repo + "/" + CFG.branch + "/";
   var realFetch = window.fetch ? window.fetch.bind(window) : null;
 
   window.GHStore = {
@@ -78,9 +77,12 @@
   var CACHE = {};
   function jget(path, opt) {
     opt = opt || {};
-    var key = (opt.raw ? "raw:" : "pg:") + path;
+    var rev = opt.rev || CFG.branch;
+    var key = (opt.raw ? "raw:" : "pg:") + rev + ":" + path;
     if (!opt.fresh && CACHE[key]) return CACHE[key];
-    var url = opt.raw ? RAW_BASE + path + (opt.fresh ? "?t=" + Date.now() : "") : path;
+    var url = opt.raw
+      ? "https://raw.githubusercontent.com/" + CFG.owner + "/" + CFG.repo + "/" + rev + "/" + path
+      : path;
     var p = (async function () {
       try {
         var r = await realFetch(url, { cache: opt.raw ? "no-store" : "no-cache" });
@@ -92,6 +94,24 @@
     })();
     if (!opt.fresh) CACHE[key] = p;
     return p;
+  }
+
+  /* 最新提交 SHA：raw.githubusercontent 按 URL 缓存约 5 分钟，
+     用 <sha> 取代 main 可以得到"刚刚写入"的版本。仅补全等待时才会用到。 */
+  var SHA = null, SHA_AT = 0;
+  async function latestSha() {
+    var now = Date.now();
+    if (SHA && now - SHA_AT < 30000) return SHA;
+    try {
+      var r = await realFetch("https://api.github.com/repos/" + CFG.owner + "/" + CFG.repo + "/commits/main", {
+        cache: "no-store",
+        headers: { Accept: "application/vnd.github+json" },
+      });
+      if (!r.ok) return SHA;
+      var j = await r.json();
+      if (j && j.sha) { SHA = j.sha; SHA_AT = now; }
+    } catch (e) { /* 超出限额时退回 main */ }
+    return SHA;
   }
 
   // ---------------- 清单 / 分类 ----------------
@@ -193,14 +213,21 @@
     return list.length ? list[0] : null;
   }
 
-  // ---------------- 详情（raw，永远是 Actions 最新写入的） ----------------
+  // ---------------- 详情（raw，永远是仓库最新写入的） ----------------
   async function detailOf(id, fresh) {
     var m = await manifest();
-    var nb = m.detail_buckets || 256;
-    var b = Number(id) % nb;
-    var part = await jget("data/details/part-" + pad3(b) + ".json", { raw: true, fresh: !!fresh });
-    if (!part) return null;
-    return part[id] || part[String(id)] || null;
+    var nb = m.detail_buckets || 1024;
+    var path = "data/details/part-" + pad3(Number(id) % nb) + ".json";
+    // 刚请求过补全：直接用最新提交 SHA 取权威版本，绕开 raw 的约 5 分钟缓存
+    if (fresh) {
+      var sha = await latestSha();
+      if (sha) {
+        var fp = await jget(path, { raw: true, fresh: true, rev: sha });
+        return fp ? (fp[id] || fp[String(id)] || null) : null;
+      }
+    }
+    var part = await jget(path, { raw: true });
+    return part ? (part[id] || part[String(id)] || null) : null;
   }
 
   async function variantGroup(gid) {
