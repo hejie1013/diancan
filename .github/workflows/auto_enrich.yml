@@ -2,14 +2,14 @@ name: Auto Enrich
 
 on:
   schedule:
-    # 每 15 分钟自动补全一批（标题/封面/食材/步骤），无需任何用户令牌
-    - cron: "*/15 * * * *"
+    # 每 30 分钟慢速补全一小批，控制仓库体积；主要补全靠网页按需触发（约 1 分钟）
+    - cron: "*/30 * * * *"
   workflow_dispatch:
     inputs:
       limit:
         description: "本次补全条数"
         required: false
-        default: "120"
+        default: "60"
   push:
     branches: [main]
     paths:
@@ -42,14 +42,14 @@ jobs:
       - name: Auto enrich
         run: |
           set +e
-          python scripts/enrich.py --auto --limit "${{ github.event.inputs.limit || '250' }}"
+          python scripts/enrich.py --auto --limit "${{ github.event.inputs.limit || '60' }}"
           echo "exit=$?"
 
       - name: Commit enriched data
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/details data/titles.json data/details_state.json static/images/recipes
+          git add data/details data/titles data/details_state.json static/images/recipes
           if git diff --cached --quiet; then
             echo "没有需要提交的内容"
           else

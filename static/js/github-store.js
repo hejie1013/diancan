@@ -218,21 +218,18 @@
     return list.length ? list[0] : null;
   }
 
-  // ---------------- 详情（raw，永远是仓库最新写入的） ----------------
+  // ---------------- 详情（每条一个文件，raw 直读，写完即可见） ----------------
   async function detailOf(id, fresh) {
-    var m = await manifest();
-    var nb = m.detail_buckets || 1024;
-    var path = "data/details/part-" + pad3(Number(id) % nb) + ".json";
+    var path = "data/details/" + Number(id) + ".json";
     // 刚请求过补全：直接用最新提交 SHA 取权威版本，绕开 raw 的约 5 分钟缓存
     if (fresh) {
       var sha = await latestSha();
       if (sha) {
         var fp = await jget(path, { raw: true, fresh: true, rev: sha });
-        return fp ? (fp[id] || fp[String(id)] || null) : null;
+        if (fp) return fp;
       }
     }
-    var part = await jget(path, { raw: true });
-    return part ? (part[id] || part[String(id)] || null) : null;
+    return await jget(path, { raw: true });
   }
 
   async function variantGroup(gid) {

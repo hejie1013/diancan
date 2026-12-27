@@ -58,7 +58,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/store data/queue data/details data/titles.json \
+          git add data/store data/queue data/details data/titles \
                   data/details_state.json data/raw static/images/recipes 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "无数据变更"

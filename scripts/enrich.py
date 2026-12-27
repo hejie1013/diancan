@@ -36,9 +36,10 @@ log = logging.getLogger("enrich")
 
 INDEX = os.path.join(ROOT, "data", "index.json")
 DETAILS = os.path.join(ROOT, "data", "details.json")           # 旧版单文件（仅用于迁移）
-DETAILS_DIR = os.path.join(ROOT, "data", "details")            # 分桶详情（网页按 id%1024 直读 raw）
-DETAIL_BUCKETS = 1024
-TITLES = os.path.join(ROOT, "data", "titles.json")
+DETAILS_DIR = os.path.join(ROOT, "data", "details")            # 每条一个文件：data/details/<id>.json
+TITLES_DIR = os.path.join(ROOT, "data", "titles")              # 标题分片：data/titles/part-NN.json
+TITLES = os.path.join(ROOT, "data", "titles.json")             # 旧版单文件（仅用于迁移）
+TITLE_BUCKETS = 64
 STATE = os.path.join(ROOT, "data", "details_state.json")
 QUEUE = os.path.join(ROOT, "data", "queue")
 RAW = os.path.join(ROOT, "data", "raw", "xiangha")
@@ -58,13 +59,52 @@ def save(path: str, obj) -> None:
     json.dump(obj, open(path, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
 
 
+def load_titles() -> dict:
+    """读取标题分片（旧版单文件仅用于一次性迁移）。"""
+    out: dict = {}
+    if os.path.isdir(TITLES_DIR):
+        for fn in sorted(os.listdir(TITLES_DIR)):
+            if fn.endswith(".json"):
+                out.update(load(os.path.join(TITLES_DIR, fn), {}) or {})
+    if not out and os.path.exists(TITLES):
+        legacy = load(TITLES, {}) or {}
+        if legacy:
+            save_titles(legacy)
+            out = legacy
+    return out
+
+
+def save_titles(titles: dict) -> None:
+    """只重写内容变化的分片（每条一行，便于 git 增量）。"""
+    by_bucket: dict[int, dict] = {}
+    for k, v in titles.items():
+        try:
+            b = int(k) % TITLE_BUCKETS
+        except (TypeError, ValueError):
+            b = 0
+        by_bucket.setdefault(b, {})[str(k)] = v
+    os.makedirs(TITLES_DIR, exist_ok=True)
+    for b, obj in by_bucket.items():
+        path = os.path.join(TITLES_DIR, f"part-{b:02d}.json")
+        old = load(path, None)
+        if old == obj:
+            continue
+        dump_part(path, obj)
+
+
 def load_details() -> dict:
-    """读取全部分桶详情（兼容旧版单文件，首次自动拆分迁移）。"""
+    """读取全部详情（每条一个文件；兼容旧版分桶/单文件，首次自动迁移）。"""
     out: dict = {}
     if os.path.isdir(DETAILS_DIR):
         for fn in sorted(os.listdir(DETAILS_DIR)):
-            if fn.endswith(".json"):
-                out.update(load(os.path.join(DETAILS_DIR, fn), {}) or {})
+            if not fn.endswith(".json"):
+                continue
+            obj = load(os.path.join(DETAILS_DIR, fn), None)
+            if isinstance(obj, dict):
+                if "ingredients" in obj and "steps" in obj:
+                    out[fn[:-5]] = obj            # data/details/<id>.json
+                else:
+                    out.update(obj)               # 旧版 part-NNN.json 分桶
     if not out and os.path.exists(DETAILS):
         legacy = load(DETAILS, {}) or {}
         if legacy:
@@ -73,19 +113,29 @@ def load_details() -> dict:
     return out
 
 
+def dump_part(path: str, obj: dict) -> None:
+    """按条目一行写 JSON：改动一条只产生一行 diff。"""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    items = list(obj.items())
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("{\n")
+        for i, (k, v) in enumerate(items):
+            f.write(json.dumps(str(k), ensure_ascii=False) + ":"
+                    + json.dumps(v, ensure_ascii=False, separators=(",", ":")))
+            f.write(",\n" if i + 1 < len(items) else "\n")
+        f.write("}\n")
+
+
 def save_details(details: dict, changed: set[int]) -> int:
-    """只重写被改动的桶，避免每次补全都重写整份详情。"""
-    by_bucket: dict[int, dict] = {}
+    """每条详情写一个文件：并发补全互不覆盖，也避免整份重写。"""
+    n = 0
     for rid in changed:
         key = str(rid)
-        if key in details:
-            by_bucket.setdefault(rid % DETAIL_BUCKETS, {})[key] = details[key]
-    for b, obj in by_bucket.items():
-        path = os.path.join(DETAILS_DIR, f"part-{b:03d}.json")
-        cur = load(path, {}) or {}
-        cur.update(obj)
-        save(path, cur)
-    return len(by_bucket)
+        if key not in details:
+            continue
+        save(os.path.join(DETAILS_DIR, f"{key}.json"), details[key])
+        n += 1
+    return n
 
 
 def parse_with_recipe_scrapers(html: str, url: str) -> dict | None:
@@ -187,19 +237,15 @@ def main() -> int:
     index = load(INDEX, [])
     by_id = {x["id"]: x for x in index}
     details = load_details()
-    titles = load(TITLES, {})
+    titles = load_titles()
     state = load(STATE, {})
     sess = Session()
     done = 0
+    title_changed: set[str] = set()
 
     def apply(rid: int, parsed: dict | None, fetch_cover: bool) -> bool:
         if not parsed:
             return False
-        details[str(rid)] = {
-            "ingredients": parsed["ingredients"],
-            "steps": parsed["steps"],
-            "description": parsed.get("description"),
-        }
         entry = by_id.get(rid) or {}
         t = titles.get(str(rid), {})
         title = parsed.get("title") or t.get("t") or entry.get("title") or f"菜谱 #{rid}"
@@ -208,11 +254,18 @@ def main() -> int:
             name = download_cover(sess, parsed["cover"], "xiangha", entry.get("source_url", f"https://www.xiangha.cn/caipu/{rid}.html"))
             if name:
                 img = name
-        titles[str(rid)] = {
-            "t": title,
-            "m": img or parsed.get("cover"),
-            "c": t.get("c") or entry.get("category") or "其他",
+        category = t.get("c") or entry.get("category") or "其他"
+        # 详情文件自带标题/封面/分类：build 时回填索引，不再整份重写 titles.json
+        details[str(rid)] = {
+            "ingredients": parsed["ingredients"],
+            "steps": parsed["steps"],
+            "description": parsed.get("description"),
+            "title": title,
+            "img": img or parsed.get("cover"),
+            "category": category,
         }
+        titles[str(rid)] = {"t": title, "m": img or parsed.get("cover"), "c": category}
+        title_changed.add(str(rid))
         return True
 
     if args.reparse:
@@ -227,7 +280,7 @@ def main() -> int:
                 done += 1
                 changed.add(rid)
         save_details(details, changed)
-        save(TITLES, titles)
+        save_titles(titles)
         log.info("重解析完成：%d 条", done)
         return 0
 
@@ -281,11 +334,13 @@ def main() -> int:
         drop_queue(rid)
         state["cursor_id"] = max(int(state.get("cursor_id") or 0), rid)
 
-    buckets = save_details(details, changed)
-    save(TITLES, titles)
+    written = save_details(details, changed)
+    # 详情文件已带标题，只有标题/封面变化明显时才更新 titles 分片
+    if title_changed:
+        save_titles(titles)
     save(STATE, state)
-    log.info("本次补全 %d 条（写入 %d 个详情桶）；详情共 %d 条，标题共 %d 条",
-             done, buckets, len(details), len(titles))
+    log.info("本次补全 %d 条（写 %d 个详情文件，更新 %d 条标题）；详情共 %d 条",
+             done, written, len(title_changed), len(details))
     return 0 if done else 2
 
 

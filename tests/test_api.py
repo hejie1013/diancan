@@ -129,13 +129,13 @@ def test_index_has_recipes():
     assert len(idx) >= 100000
     titled = [x for x in idx if x.get("title") and not x["title"].startswith("菜谱 #")]
     assert len(titled) >= 10000
-    parts_dir = os.path.join(ROOT, "data", "details")
-    assert os.path.isdir(parts_dir) and os.listdir(parts_dir)
-    total = 0
-    for fn in os.listdir(parts_dir):
-        if fn.endswith(".json"):
-            total += len(json.load(open(os.path.join(parts_dir, fn), encoding="utf-8")))
-    assert total >= 1000
+    details_dir = os.path.join(ROOT, "data", "details")
+    detail_files = [f for f in os.listdir(details_dir) if f.endswith(".json")] if os.path.isdir(details_dir) else []
+    assert len(detail_files) >= 1000
+    sample = json.load(open(os.path.join(details_dir, detail_files[0]), encoding="utf-8"))
+    assert "ingredients" in sample and "steps" in sample
+    titles_dir = os.path.join(ROOT, "data", "titles")
+    assert os.path.isdir(titles_dir) and os.listdir(titles_dir)
 
 
 def test_build_site():
@@ -164,11 +164,8 @@ def test_build_site():
         first_card = os.path.join(out, manifest["all"][0][0])
         assert os.path.getsize(first_card) < 1_500_000
 
-        # 详情按桶分开，单个桶远小于整份详情
-        details_dir = os.path.join(out, "data", "details")
-        parts = os.listdir(details_dir)
-        assert len(parts) >= 100
-        assert max(os.path.getsize(os.path.join(details_dir, p)) for p in parts) < 1_000_000
+        # 详情按条存放在仓库里，由浏览器直读 raw；Pages 不再打包详情
+        assert not os.path.exists(os.path.join(out, "data", "details"))
 
         assert os.path.exists(os.path.join(out, "data", "index", "search.json"))
         assert os.path.exists(os.path.join(out, "data", "index", "ingredients.json"))

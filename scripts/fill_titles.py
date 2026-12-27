@@ -32,9 +32,58 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("titles")
 
 INDEX = os.path.join(ROOT, "data", "index.json")
-TITLES = os.path.join(ROOT, "data", "titles.json")
+TITLES = os.path.join(ROOT, "data", "titles.json")            # 旧版单文件（仅用于迁移）
+TITLES_DIR = os.path.join(ROOT, "data", "titles")             # 分片：data/titles/part-NN.json
+TITLE_BUCKETS = 64
 STATE = os.path.join(ROOT, "data", "index", "backfill_state.json")
 BASE = "https://www.xiangha.cn"
+
+
+def load_titles() -> dict:
+    out: dict = {}
+    if os.path.isdir(TITLES_DIR):
+        for fn in sorted(os.listdir(TITLES_DIR)):
+            if fn.endswith(".json"):
+                try:
+                    out.update(json.load(open(os.path.join(TITLES_DIR, fn), encoding="utf-8")))
+                except Exception:  # noqa: BLE001
+                    continue
+    if not out and os.path.exists(TITLES):
+        try:
+            out = json.load(open(TITLES, encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            out = {}
+    return out
+
+
+def save_titles(titles: dict) -> None:
+    """按 id % 64 写分片，每条一行；只重写真正变化的分片。"""
+    by_bucket: dict[int, dict] = {}
+    for k, v in titles.items():
+        try:
+            b = int(k) % TITLE_BUCKETS
+        except (TypeError, ValueError):
+            b = 0
+        by_bucket.setdefault(b, {})[str(k)] = v
+    os.makedirs(TITLES_DIR, exist_ok=True)
+    for b, obj in by_bucket.items():
+        path = os.path.join(TITLES_DIR, f"part-{b:02d}.json")
+        old = None
+        if os.path.exists(path):
+            try:
+                old = json.load(open(path, encoding="utf-8"))
+            except Exception:  # noqa: BLE001
+                old = None
+        if old == obj:
+            continue
+        items = list(obj.items())
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{\n")
+            for i, (k, v) in enumerate(items):
+                f.write(json.dumps(str(k), ensure_ascii=False) + ":"
+                        + json.dumps(v, ensure_ascii=False, separators=(",", ":")))
+                f.write(",\n" if i + 1 < len(items) else "\n")
+            f.write("}\n")
 
 
 def extract(html: str) -> list[dict]:
@@ -69,12 +118,7 @@ def main() -> int:
 
     items = json.load(open(INDEX, encoding="utf-8"))
     by_id = {x["id"]: x for x in items}
-    titles = {}
-    if os.path.exists(TITLES):
-        try:
-            titles = json.load(open(TITLES, encoding="utf-8"))
-        except Exception:  # noqa: BLE001
-            titles = {}
+    titles = load_titles()
     state = {}
     if os.path.exists(STATE):
         try:
@@ -100,7 +144,7 @@ def main() -> int:
         return page, html
 
     def persist(next_page: int):
-        json.dump(titles, open(TITLES, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
+        save_titles(titles)
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
         json.dump(
             {"next_page": next_page, "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},

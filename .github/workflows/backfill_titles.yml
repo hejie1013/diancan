@@ -51,7 +51,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/titles.json data/index/backfill_state.json
+          git add data/titles data/index/backfill_state.json
           if git diff --cached --quiet; then
             echo "没有新增标题"
           else

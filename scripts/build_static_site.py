@@ -10,7 +10,6 @@
     data/index/lookup/lookup-NNN.json    id -> 卡片（id//1000 分桶）
     data/index/search.json               [id, 标题] 轻量搜索表
     data/index/ingredients.json          食材 -> 菜品 id（按食材反查不再下 10MB 详情）
-    data/details/part-NNN.json           详情（id//1000 分桶，单桶约 90KB）
     data/variants/part-XX.json           同名多做法分组（组 ID 前两位分桶）
 
 用法: python scripts/build_static_site.py --out site [--skip-images]
@@ -71,7 +70,6 @@ FORBIDDEN = ['href="/', 'src="/', 'location.href = "/']
 
 CARD_SHARD = 1000   # 每片卡片数（与每页 24 条匹配：单页只需 ~30KB）
 LOOKUP_BUCKETS = 512   # id -> 卡片 分桶数（取模，避免 id 稀疏产生几万个小文件）
-DETAIL_BUCKETS = 1024  # 详情分桶数（与 scripts/enrich.py 保持一致）
 
 
 def rewrite_text(text: str, name: str) -> str:
@@ -135,8 +133,29 @@ def build_groups(items: list[dict]) -> tuple[dict, dict]:
     return groups, buckets
 
 
+def load_titles() -> dict:
+    """读取 data/titles/part-NN.json（兼容旧版 titles.json）。"""
+    out: dict = {}
+    parts = os.path.join(DATA, "titles")
+    if os.path.isdir(parts):
+        for fn in sorted(os.listdir(parts)):
+            if fn.endswith(".json"):
+                try:
+                    out.update(json.load(open(os.path.join(parts, fn), encoding="utf-8")))
+                except Exception:  # noqa: BLE001
+                    continue
+        return out
+    legacy = os.path.join(DATA, "titles.json")
+    if os.path.exists(legacy):
+        try:
+            out = json.load(open(legacy, encoding="utf-8")) or {}
+        except Exception:  # noqa: BLE001
+            out = {}
+    return out
+
+
 def load_details() -> dict:
-    """读取 data/details/part-NNN.json（仓库内分桶）；兼容旧版单文件并自动迁移。"""
+    """读取 data/details/（每条一个文件；兼容旧版分桶/单文件并自动迁移）。"""
     out: dict = {}
     parts_dir = os.path.join(DATA, "details")
     if os.path.isdir(parts_dir):
@@ -144,9 +163,15 @@ def load_details() -> dict:
             if not fn.endswith(".json"):
                 continue
             try:
-                out.update(json.load(open(os.path.join(parts_dir, fn), encoding="utf-8")))
+                obj = json.load(open(os.path.join(parts_dir, fn), encoding="utf-8"))
             except Exception:  # noqa: BLE001
                 continue
+            if not isinstance(obj, dict):
+                continue
+            if "ingredients" in obj and "steps" in obj:
+                out[fn[:-5]] = obj          # data/details/<id>.json
+            else:
+                out.update(obj)             # 旧版 part-NNN.json
     if out:
         return out
     legacy = os.path.join(DATA, "details.json")
@@ -156,26 +181,21 @@ def load_details() -> dict:
         except Exception:  # noqa: BLE001
             data = {}
         if data:
-            write_detail_parts(parts_dir, data)
+            write_detail_files(parts_dir, data)
         return data
     return {}
 
 
-def write_detail_parts(parts_dir: str, details: dict) -> None:
-    """把详情按 id % DETAIL_BUCKETS 拆分（从旧版 details.json 迁移时一次性执行）。"""
-    buckets: dict[int, dict] = {}
+def write_detail_files(parts_dir: str, details: dict) -> None:
+    """把旧版详情拆成每条一个文件（一次性迁移）。"""
+    os.makedirs(parts_dir, exist_ok=True)
     for k, v in details.items():
-        try:
-            rid = int(k)
-        except (TypeError, ValueError):
-            continue
-        buckets.setdefault(rid % DETAIL_BUCKETS, {})[str(rid)] = v
-    for b, obj in buckets.items():
-        dump_json(os.path.join(parts_dir, f"part-{b:03d}.json"), obj)
+        with open(os.path.join(parts_dir, f"{k}.json"), "w", encoding="utf-8") as f:
+            json.dump(v, f, ensure_ascii=False, separators=(",", ":"))
 
 
 def load_data() -> tuple[list[dict], dict]:
-    """读取轻量索引 data/index.json + 分桶详情（兼容旧 recipes.json）。"""
+    """读取轻量索引 data/index.json + 详情（兼容旧 recipes.json）。"""
     index_path = os.path.join(DATA, "index.json")
     if os.path.exists(index_path):
         try:
@@ -183,19 +203,13 @@ def load_data() -> tuple[list[dict], dict]:
         except Exception:  # noqa: BLE001
             items = []
         details = load_details()
+        titles = load_titles()
         if isinstance(items, list) and items:
-            print(f"使用 index.json：{len(items)} 条（详情 {len(details)} 条）")
-            titles_path = os.path.join(DATA, "titles.json")
-            if os.path.exists(titles_path):
-                try:
-                    tt = json.load(open(titles_path, encoding="utf-8"))
-                except Exception:  # noqa: BLE001
-                    tt = {}
-                merged = 0
-                for it in items:
-                    t = tt.get(str(it["id"]))
-                    if not t:
-                        continue
+            print(f"使用 index.json：{len(items)} 条（详情 {len(details)} 条，标题 {len(titles)} 条）")
+            merged = 0
+            for it in items:
+                t = titles.get(str(it["id"]))
+                if t:
                     if not it.get("title") or str(it.get("title")).startswith("菜谱 #"):
                         it["title"] = t.get("t") or it.get("title")
                         merged += 1
@@ -203,8 +217,19 @@ def load_data() -> tuple[list[dict], dict]:
                         it["img"] = t["m"]
                     if (not it.get("category") or it.get("category") == "其他") and t.get("c"):
                         it["category"] = t["c"]
-                if merged:
-                    print(f"合并 titles.json：补标题 {merged} 条")
+                # 详情文件自带标题/封面/分类（按需补全时写入），优先用于回填
+                d = details.get(str(it["id"]))
+                if not d:
+                    continue
+                if (not it.get("title") or str(it.get("title")).startswith("菜谱 #")) and d.get("title"):
+                    it["title"] = d["title"]
+                    merged += 1
+                if not it.get("img") and d.get("img"):
+                    it["img"] = d["img"]
+                if (not it.get("category") or it.get("category") == "其他") and d.get("category"):
+                    it["category"] = d["category"]
+            if merged:
+                print(f"合并标题/详情：补标题 {merged} 条")
             return items, details
 
     if os.path.exists(RECIPES_JSON):
@@ -335,16 +360,7 @@ def build_data(out: str, items: list[dict], details: dict) -> dict:
     search = sorted(([c[0], c[1]] for c in cards), key=lambda x: x[0])
     dump_json(os.path.join(out, "data/index/search.json"), search)
 
-    # 详情分桶
-    detail_parts: dict[int, dict] = {}
-    for k, v in details.items():
-        try:
-            rid = int(k)
-        except (TypeError, ValueError):
-            continue
-        detail_parts.setdefault(rid % DETAIL_BUCKETS, {})[str(rid)] = v
-    for b, obj in detail_parts.items():
-        dump_json(os.path.join(out, f"data/details/part-{b:03d}.json"), obj)
+    # 详情不再进 Pages：浏览器按 id 直读仓库 data/details/<id>.json（raw，写完即可见）
 
     # 同名多做法分组
     variant_parts: dict[str, dict] = {}
@@ -404,7 +420,6 @@ def build_data(out: str, items: list[dict], details: dict) -> dict:
     manifest.update({
         "card_shard_size": CARD_SHARD,
         "lookup_buckets": LOOKUP_BUCKETS,
-        "detail_buckets": DETAIL_BUCKETS,
         "all": all_files,
         "missing": missing_files,
         "categories": cats_meta,
