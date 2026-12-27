@@ -236,9 +236,11 @@ def main() -> int:
     ordered = sorted(by_id.values(), key=lambda x: x["id"])
     os.makedirs(os.path.dirname(INDEX), exist_ok=True)
     json.dump(ordered, open(INDEX, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
-    json.dump(details, open(DETAILS, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
-    log.info("索引完成：%d 条（详情 %d 条），index.json %.1f MB",
-             len(ordered), len(details), os.path.getsize(INDEX) / 1024 / 1024)
+    # 详情由 scripts/enrich.py 写入 data/details/part-NNN.json；这里只在迁移旧数据时提示
+    if details:
+        log.info("检测到 %d 条旧详情：运行一次 python scripts/enrich.py --reparse 或 build_static_site.py 即可迁移为分桶", len(details))
+    log.info("索引完成：%d 条，index.json %.1f MB",
+             len(ordered), os.path.getsize(INDEX) / 1024 / 1024)
     return 0
 
 

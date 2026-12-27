@@ -35,7 +35,7 @@ scripts/fill_titles.py        标题/封面批量补全
 scripts/notify_new_orders.py  订单通知
 scripts/make_user.py          本地生成用户文件（PBKDF2）
 data/index.json               20 万条轻量索引 {id,title,category,source,source_url,img}
-data/details.json             详情表 {id: {ingredients, steps, description}}
+data/details/part-NNN.json    详情分桶 {id: {ingredients, steps, description}}（id % 1024）
 data/titles.json              后台补全的标题/封面/分类
 data/store/users/*.json       用户
 data/store/orders/*.json      订单
@@ -51,7 +51,7 @@ data/queue/*.json             按需补全队列
 ### 读（匿名、零令牌）
 
 站点是纯静态的，`data/index/manifest.json` + `data/index/shard-00X.json`（每片 5000 条）、
-`data/details.json`、`data/variants.json`、`data/store/db.json` 全部从仓库直接提供。
+`data/details/part-NNN.json`、`data/variants/*`、`data/store/db.json` 按需从仓库直接提供（详情走 raw，写入即可见）。
 首屏只拉第一片索引，筛选 / 搜索时才加载全量分片。
 
 ### 写（零令牌，用 GitHub 账号）
@@ -110,7 +110,7 @@ python scripts/make_user.py --username liziwei626 --password 新密码 --role ad
 - 队列 `data/queue/*.json`（详情页点「抓取完整做法」→ `[补全]` Issue 写入）
 - **不再等定时任务**：`issue_backend.yml` 在同一个 Issue 工作流里立即抓取这一条并提交，约 1 分钟
 - 解析优先 `recipe-scrapers`（离线 `scrape_html(html, online=False)`），失败回退 BeautifulSoup
-- 写入 `data/details.json` + `data/titles.json`；**默认不再把封面下载进仓库**，直接用源站 CDN 地址
+- 写入 `data/details/part-NNN.json`（只重写改动的那一个桶，约 8KB）+ `data/titles.json`；**默认不再把封面下载进仓库**
 - 网页读详情走 `raw.githubusercontent.com`，Actions 提交后立刻可见，不用等 Pages 重建
 - `--auto` 模式：`auto_enrich.yml` 每 15 分钟 250 条（游标 `data/details_state.json`），作为兜底
 - `--reparse`：离线重解析已有 HTML，不发请求
@@ -193,7 +193,7 @@ python scripts/gh_backend.py --rebuild-db           # 重建 data/store/db.json
 - 索引：**200,000 条**（`data/index.json`，30MB，仅仓库内部使用）
 - 有标题：199,998 条（合并 `data/titles.json` 后的可浏览菜品）
 - 同名合并后：**135,176 道菜**，多做法分组在 `data/variants/`
-- 完整详情：11,183 条（`data/details.json`，随按需补全增长）
+- 完整详情：11,183 条（`data/details/`，按 id % 1024 分桶，随按需补全增长）
 - 图片：历史 1 万张留在仓库；**新增菜谱不再下载图片**，直接用源站 CDN（实测可热链）
 
 ## 八、速度与体积（本轮优化）
@@ -203,6 +203,7 @@ python scripts/gh_backend.py --rebuild-db           # 重建 data/store/db.json
 | 分类加载慢 | 切分类要下全部 40 片索引（约 28MB + 40 次请求） | 预生成分类卡片分片，**只下 1~2 个文件**（约 0.6MB），实测 1 次请求 |
 | 首页慢 | 首屏依赖分片顺序 | `cats.json` 1KB 立即出分类，卡片首片约 0.6MB |
 | 食材反查慢 | 每次下 9.6MB `details.json` | 预生成 `ingredients.json`（600KB 倒排表） |
+| 详情页要整份数据 | 单文件 10MB | `data/details/part-NNN.json` 单桶约 8KB，浏览器直读 raw，写完即可见 |
 | 详情页慢 | 同上 + 加载全部做法的详情 | 详情按 `id % 256` 分桶（单桶约 45KB），做法点到才加载 |
 | 补全要等 15 分钟 | 只靠 `*/15` 定时任务 | `[补全]` Issue 在同一个工作流里**立即抓取**，约 1 分钟 |
 | 补全后页面不刷新 | 要等 Pages 重建（最长 6 小时） | 详情/变体直读 `raw.githubusercontent.com`，提交即可见；页面自动轮询刷新 |

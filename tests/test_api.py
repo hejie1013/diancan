@@ -129,8 +129,13 @@ def test_index_has_recipes():
     assert len(idx) >= 100000
     titled = [x for x in idx if x.get("title") and not x["title"].startswith("菜谱 #")]
     assert len(titled) >= 10000
-    details = json.load(open(os.path.join(ROOT, "data", "details.json"), encoding="utf-8"))
-    assert len(details) >= 1000
+    parts_dir = os.path.join(ROOT, "data", "details")
+    assert os.path.isdir(parts_dir) and os.listdir(parts_dir)
+    total = 0
+    for fn in os.listdir(parts_dir):
+        if fn.endswith(".json"):
+            total += len(json.load(open(os.path.join(parts_dir, fn), encoding="utf-8")))
+    assert total >= 1000
 
 
 def test_build_site():

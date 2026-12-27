@@ -71,7 +71,7 @@ FORBIDDEN = ['href="/', 'src="/', 'location.href = "/']
 
 CARD_SHARD = 5000   # 每片卡片数
 LOOKUP_BUCKETS = 512   # id -> 卡片 分桶数（取模，避免 id 稀疏产生几万个小文件）
-DETAIL_BUCKETS = 256   # 详情分桶数
+DETAIL_BUCKETS = 1024  # 详情分桶数（与 scripts/enrich.py 保持一致）
 
 
 def rewrite_text(text: str, name: str) -> str:
@@ -135,21 +135,54 @@ def build_groups(items: list[dict]) -> tuple[dict, dict]:
     return groups, buckets
 
 
+def load_details() -> dict:
+    """读取 data/details/part-NNN.json（仓库内分桶）；兼容旧版单文件并自动迁移。"""
+    out: dict = {}
+    parts_dir = os.path.join(DATA, "details")
+    if os.path.isdir(parts_dir):
+        for fn in sorted(os.listdir(parts_dir)):
+            if not fn.endswith(".json"):
+                continue
+            try:
+                out.update(json.load(open(os.path.join(parts_dir, fn), encoding="utf-8")))
+            except Exception:  # noqa: BLE001
+                continue
+    if out:
+        return out
+    legacy = os.path.join(DATA, "details.json")
+    if os.path.exists(legacy):
+        try:
+            data = json.load(open(legacy, encoding="utf-8")) or {}
+        except Exception:  # noqa: BLE001
+            data = {}
+        if data:
+            write_detail_parts(parts_dir, data)
+        return data
+    return {}
+
+
+def write_detail_parts(parts_dir: str, details: dict) -> None:
+    """把详情按 id % DETAIL_BUCKETS 拆分（从旧版 details.json 迁移时一次性执行）。"""
+    buckets: dict[int, dict] = {}
+    for k, v in details.items():
+        try:
+            rid = int(k)
+        except (TypeError, ValueError):
+            continue
+        buckets.setdefault(rid % DETAIL_BUCKETS, {})[str(rid)] = v
+    for b, obj in buckets.items():
+        dump_json(os.path.join(parts_dir, f"part-{b:03d}.json"), obj)
+
+
 def load_data() -> tuple[list[dict], dict]:
-    """读取轻量索引 data/index.json + 详情表 data/details.json（兼容旧 recipes.json）。"""
+    """读取轻量索引 data/index.json + 分桶详情（兼容旧 recipes.json）。"""
     index_path = os.path.join(DATA, "index.json")
-    details_path = os.path.join(DATA, "details.json")
     if os.path.exists(index_path):
         try:
             items = json.load(open(index_path, encoding="utf-8")) or []
         except Exception:  # noqa: BLE001
             items = []
-        details = {}
-        if os.path.exists(details_path):
-            try:
-                details = json.load(open(details_path, encoding="utf-8")) or {}
-            except Exception:  # noqa: BLE001
-                details = {}
+        details = load_details()
         if isinstance(items, list) and items:
             print(f"使用 index.json：{len(items)} 条（详情 {len(details)} 条）")
             titles_path = os.path.join(DATA, "titles.json")

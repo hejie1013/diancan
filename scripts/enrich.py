@@ -4,7 +4,7 @@
 - 队列：data/queue/*.json（前端点“抓取完整做法”写入）
 - 抓取：详情 HTML 以 gzip 存 data/raw/xiangha/<id>.html.gz
 - 解析：优先 recipe-scrapers，失败回退 BeautifulSoup 选择器
-- 写入：data/details.json（{id: {ingredients, steps, description}}）+ 回填 index 的标题/封面
+- 写入：data/details/part-NNN.json（{id: {ingredients, steps, description}}）+ 回填标题/封面
 - --reparse：离线重解析全部 raw HTML（改版只重跑解析，零网络请求）
 
 用法：
@@ -35,7 +35,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("enrich")
 
 INDEX = os.path.join(ROOT, "data", "index.json")
-DETAILS = os.path.join(ROOT, "data", "details.json")
+DETAILS = os.path.join(ROOT, "data", "details.json")           # 旧版单文件（仅用于迁移）
+DETAILS_DIR = os.path.join(ROOT, "data", "details")            # 分桶详情（网页按 id%1024 直读 raw）
+DETAIL_BUCKETS = 1024
 TITLES = os.path.join(ROOT, "data", "titles.json")
 STATE = os.path.join(ROOT, "data", "details_state.json")
 QUEUE = os.path.join(ROOT, "data", "queue")
@@ -52,7 +54,38 @@ def load(path: str, default):
 
 
 def save(path: str, obj) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     json.dump(obj, open(path, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
+
+
+def load_details() -> dict:
+    """读取全部分桶详情（兼容旧版单文件，首次自动拆分迁移）。"""
+    out: dict = {}
+    if os.path.isdir(DETAILS_DIR):
+        for fn in sorted(os.listdir(DETAILS_DIR)):
+            if fn.endswith(".json"):
+                out.update(load(os.path.join(DETAILS_DIR, fn), {}) or {})
+    if not out and os.path.exists(DETAILS):
+        legacy = load(DETAILS, {}) or {}
+        if legacy:
+            save_details(legacy, {int(k) for k in legacy.keys() if str(k).isdigit()})
+            out = legacy
+    return out
+
+
+def save_details(details: dict, changed: set[int]) -> int:
+    """只重写被改动的桶，避免每次补全都重写整份详情。"""
+    by_bucket: dict[int, dict] = {}
+    for rid in changed:
+        key = str(rid)
+        if key in details:
+            by_bucket.setdefault(rid % DETAIL_BUCKETS, {})[key] = details[key]
+    for b, obj in by_bucket.items():
+        path = os.path.join(DETAILS_DIR, f"part-{b:03d}.json")
+        cur = load(path, {}) or {}
+        cur.update(obj)
+        save(path, cur)
+    return len(by_bucket)
 
 
 def parse_with_recipe_scrapers(html: str, url: str) -> dict | None:
@@ -153,7 +186,7 @@ def main() -> int:
 
     index = load(INDEX, [])
     by_id = {x["id"]: x for x in index}
-    details = load(DETAILS, {})
+    details = load_details()
     titles = load(TITLES, {})
     state = load(STATE, {})
     sess = Session()
@@ -185,13 +218,15 @@ def main() -> int:
     if args.reparse:
         files = sorted(glob.glob(os.path.join(RAW, "*.html.gz")))
         log.info("重解析 %d 个 HTML（不联网）", len(files))
+        changed: set[int] = set()
         for p in files:
             rid = int(os.path.basename(p).split(".")[0])
             html = gzip.open(p, "rt", encoding="utf-8").read()
             entry = by_id.get(rid) or {}
             if apply(rid, parse_html(html, entry.get("source_url", "")), False):
                 done += 1
-        save(DETAILS, details)
+                changed.add(rid)
+        save_details(details, changed)
         save(TITLES, titles)
         log.info("重解析完成：%d 条", done)
         return 0
@@ -212,6 +247,7 @@ def main() -> int:
         ids = queue_ids(args.limit)
 
     log.info("待补全 %d 条", len(ids))
+    changed: set[int] = set()
     for rid in ids[: args.limit]:
         entry = by_id.get(rid)
         if entry is None:
@@ -239,15 +275,17 @@ def main() -> int:
                     f.write(html)
         if apply(rid, parse_html(html, entry["source_url"]), args.download_cover):
             done += 1
+            changed.add(rid)
             d = details[str(rid)]
             log.info("补全 #%s %s（食材%d 步骤%d）", rid, titles[str(rid)]["t"], len(d["ingredients"]), len(d["steps"]))
         drop_queue(rid)
         state["cursor_id"] = max(int(state.get("cursor_id") or 0), rid)
 
-    save(DETAILS, details)
+    buckets = save_details(details, changed)
     save(TITLES, titles)
     save(STATE, state)
-    log.info("本次补全 %d 条；详情共 %d 条，标题共 %d 条", done, len(details), len(titles))
+    log.info("本次补全 %d 条（写入 %d 个详情桶）；详情共 %d 条，标题共 %d 条",
+             done, buckets, len(details), len(titles))
     return 0 if done else 2
 
 

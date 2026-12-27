@@ -49,7 +49,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/details.json data/titles.json data/details_state.json static/images/recipes
+          git add data/details data/titles.json data/details_state.json static/images/recipes
           if git diff --cached --quiet; then
             echo "没有需要提交的内容"
           else
