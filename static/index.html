@@ -15,14 +15,7 @@
     </section>
 
     <div class="searchbar">
-      <input type="text" id="kw" placeholder="搜索菜名 / 简介…">
-      <select id="src">
-        <option value="">全部来源</option>
-        <option value="xiachufang">下厨房</option>
-        <option value="douguo">豆果美食</option>
-        <option value="xiangha">香哈</option>
-        <option value="manual">本地</option>
-      </select>
+      <input type="text" id="kw" placeholder="搜索菜名，例如：可乐鸡翅 / 番茄炒蛋">
       <button class="btn" id="btnSearch">搜索</button>
     </div>
 
@@ -61,7 +54,7 @@
         box.appendChild(all);
         const missing = document.createElement("button");
         missing.className = "chip";
-        missing.textContent = "待补全 " + (d.total - (d.detail_count || 0));
+        missing.textContent = "待补全 " + (d.missing_count || 0);
         missing.onclick = () => {
           activeCat = "";
           detailFilter = "missing";
@@ -98,7 +91,6 @@
       statusEl.style.display = "block";
       try {
         const kw = document.getElementById("kw").value.trim();
-        const src = document.getElementById("src").value;
         const ing = document.getElementById("ing").value.trim();
         let url;
         if (ing) {
@@ -106,7 +98,6 @@
         } else {
           const params = new URLSearchParams({ page, page_size: 24 });
           if (kw) params.set("q", kw);
-          if (src) params.set("source", src);
           if (activeCat) params.set("category", activeCat);
           if (detailFilter) params.set("detail", detailFilter);
           url = `/api/recipes?${params.toString()}`;

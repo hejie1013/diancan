@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""构建 GitHub Pages 站点。
+"""构建 GitHub Pages 站点（按需分片：分类卡片 / 详情 / 变体 / 搜索，首屏 < 200KB）。
 
-产出：
-    site/*.html                  页面（绝对路径改写为相对路径，适配 /<repo>/ 子路径）
-    site/static/js/github-store.js  GitHub 存储层（JS 直连 Contents API）
-    site/data/recipes.json       菜谱数据（优先使用爬虫产出的真实数据）
-    site/static/images/recipes/  菜谱图片
+产物（site/ 只是部署产物，不提交仓库）：
+    data/index/cats.json                 分类摘要（约 1KB，首屏立即渲染）
+    data/index/manifest.json             分片清单（每片带条数，前端可精确定位页）
+    data/index/cards/all-NNN.json        全部菜品卡片（每组一张，5000/片）
+    data/index/cards/cat-<key>-NNN.json  单分类卡片（切分类只下这一个分类）
+    data/index/cards/missing-NNN.json    待补全卡片
+    data/index/lookup/lookup-NNN.json    id -> 卡片（id//1000 分桶）
+    data/index/search.json               [id, 标题] 轻量搜索表
+    data/index/ingredients.json          食材 -> 菜品 id（按食材反查不再下 10MB 详情）
+    data/details/part-NNN.json           详情（id//1000 分桶，单桶约 90KB）
+    data/variants/part-XX.json           同名多做法分组（组 ID 前两位分桶）
 
-用法: python scripts/build_static_site.py --out site
+用法: python scripts/build_static_site.py --out site [--skip-images]
 """
 from __future__ import annotations
 
@@ -63,6 +69,10 @@ REPLACEMENTS: list[tuple[str, str]] = [
 
 FORBIDDEN = ['href="/', 'src="/', 'location.href = "/']
 
+CARD_SHARD = 5000   # 每片卡片数
+LOOKUP_BUCKETS = 512   # id -> 卡片 分桶数（取模，避免 id 稀疏产生几万个小文件）
+DETAIL_BUCKETS = 256   # 详情分桶数
+
 
 def rewrite_text(text: str, name: str) -> str:
     if OLD_SCRIPT_TAG not in text:
@@ -76,6 +86,14 @@ def rewrite_text(text: str, name: str) -> str:
     return text
 
 
+def clean_img(img) -> str | None:
+    if not isinstance(img, str) or not img:
+        return None
+    if img.startswith("http"):
+        return img
+    return img.replace("/static/images/recipes/", "").lstrip("/")
+
+
 def norm_title(title: str) -> str:
     """把“同名不同做法”的菜名归一化，用于合并。"""
     t = re.sub(r"[（(【\[].*?[)）】\]]", "", title or "")
@@ -85,8 +103,18 @@ def norm_title(title: str) -> str:
     return t.strip().lower()
 
 
+def ing_key(text: str) -> str:
+    """食材名归一化：去掉用量与修饰，只留主料名。"""
+    s = str(text or "").strip()
+    m = re.match(r"^([^\d\s，,。.、()（）/]+)", s)
+    key = (m.group(1) if m else s).strip().lower()
+    for suf in ("适量", "少许", "若干", "克", "个", "只"):
+        key = key.replace(suf, "")
+    return key[:12]
+
+
 def build_groups(items: list[dict]) -> tuple[dict, dict]:
-    """按归一化菜名分组，返回 (gid -> 组成信息, gid -> 成员列表)。"""
+    """按归一化菜名分组，返回 (gid -> 组信息, gid -> 成员列表)。"""
     buckets: dict[str, list[dict]] = {}
     for it in items:
         title = it.get("title") or ""
@@ -101,14 +129,7 @@ def build_groups(items: list[dict]) -> tuple[dict, dict]:
 
     groups: dict[str, dict] = {}
     for gid, members in buckets.items():
-        groups[gid] = {
-            "t": members[0]["title"],
-            "n": len(members),
-            "v": [
-                {"id": m["id"], "title": m["title"], "img": m.get("img"), "d": m.get("d", 0)}
-                for m in members
-            ],
-        }
+        groups[gid] = {"t": members[0]["title"], "n": len(members)}
         for m in members:
             m["n"] = len(members)
     return groups, buckets
@@ -131,7 +152,6 @@ def load_data() -> tuple[list[dict], dict]:
                 details = {}
         if isinstance(items, list) and items:
             print(f"使用 index.json：{len(items)} 条（详情 {len(details)} 条）")
-            # 合并后台补全的标题/封面/分类
             titles_path = os.path.join(DATA, "titles.json")
             if os.path.exists(titles_path):
                 try:
@@ -191,6 +211,23 @@ def load_data() -> tuple[list[dict], dict]:
     return items, {}
 
 
+def dump_json(path: str, obj) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
+
+
+def write_card_shards(out: str, prefix: str, rows: list[list]) -> list[list]:
+    """写出卡片分片，返回 [[相对路径, 条数], ...]。"""
+    files: list[list] = []
+    for i in range(0, len(rows), CARD_SHARD):
+        chunk = rows[i:i + CARD_SHARD]
+        rel = f"data/index/cards/{prefix}-{i // CARD_SHARD:03d}.json"
+        dump_json(os.path.join(out, rel), chunk)
+        files.append([rel, len(chunk)])
+    return files
+
+
 def copy_store_defaults(out: str) -> None:
     """把仓库里已有的用户/订单/搭配数据一并带上，并生成聚合 db.json。"""
     db: dict = {"users": {}, "orders": {}, "combos": {}}
@@ -214,13 +251,156 @@ def copy_store_defaults(out: str) -> None:
             elif obj.get("id") is not None:
                 db[key][str(obj["id"])] = obj
     os.makedirs(os.path.join(out, "data", "store"), exist_ok=True)
-    with open(os.path.join(out, "data", "store", "db.json"), "w", encoding="utf-8") as f:
-        json.dump(db, f, ensure_ascii=False, indent=2)
+    dump_json(os.path.join(out, "data", "store", "db.json"), db)
+
+
+def build_data(out: str, items: list[dict], details: dict) -> dict:
+    """生成分片数据，返回统计信息。"""
+    _groups, buckets = build_groups(items)
+
+    # 卡片：同组只留一张
+    cards: list[list] = []
+    missing: list[list] = []
+    for gid, members in buckets.items():
+        first = members[0]
+        has = any(str(m["id"]) in details for m in members)
+        row = [
+            first["id"], first["title"], first.get("category") or "其他",
+            clean_img(first.get("img")), len(members), 1 if has else 0, gid,
+            first.get("source") or "",
+        ]
+        cards.append(row)
+        if not has:
+            missing.append(row)
+
+    # 分类卡片
+    by_cat: dict[str, list[list]] = {}
+    for row in cards:
+        by_cat.setdefault(row[2] or "其他", []).append(row)
+    cats_meta = []
+    for name, rows in sorted(by_cat.items(), key=lambda kv: -len(kv[1])):
+        key = hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
+        files = write_card_shards(out, f"cat-{key}", rows)
+        cats_meta.append({"name": name, "count": len(rows), "key": key, "files": files})
+
+    all_files = write_card_shards(out, "all", cards)
+    missing_files = write_card_shards(out, "missing", missing)
+
+    # id -> 卡片（搜索、购物车、详情兜底）
+    look: dict[int, list[list]] = {}
+    for it in items:
+        b = int(it["id"]) % LOOKUP_BUCKETS
+        look.setdefault(b, []).append([
+            it["id"], it["title"], it.get("category") or "其他",
+            clean_img(it.get("img")), it.get("g"), it.get("source") or "",
+        ])
+    for b, rows in look.items():
+        rows.sort(key=lambda r: r[0])
+        dump_json(os.path.join(out, f"data/index/lookup/lookup-{b:03d}.json"), rows)
+
+    # 轻量搜索表
+    search = sorted(([c[0], c[1]] for c in cards), key=lambda x: x[0])
+    dump_json(os.path.join(out, "data/index/search.json"), search)
+
+    # 详情分桶
+    detail_parts: dict[int, dict] = {}
+    for k, v in details.items():
+        try:
+            rid = int(k)
+        except (TypeError, ValueError):
+            continue
+        detail_parts.setdefault(rid % DETAIL_BUCKETS, {})[str(rid)] = v
+    for b, obj in detail_parts.items():
+        dump_json(os.path.join(out, f"data/details/part-{b:03d}.json"), obj)
+
+    # 同名多做法分组
+    variant_parts: dict[str, dict] = {}
+    for gid, members in buckets.items():
+        if len(members) < 2:
+            continue
+        variant_parts.setdefault(gid[:2], {})[gid] = {
+            "t": members[0]["title"],
+            "n": len(members),
+            "v": [
+                [m["id"], m["title"], clean_img(m.get("img")), 1 if str(m["id"]) in details else 0]
+                for m in members
+            ],
+        }
+    for b, obj in variant_parts.items():
+        dump_json(os.path.join(out, f"data/variants/part-{b}.json"), obj)
+
+    # 食材反查（只依赖详情，不再让浏览器下整份 details.json）
+    entry_gid: dict[str, str] = {}
+    gid_repr: dict[str, int] = {}
+    for it in items:
+        g = it.get("g")
+        if not g:
+            continue
+        entry_gid[str(it["id"])] = g
+        gid_repr.setdefault(g, it["id"])
+    ing_map: dict[str, set] = {}
+    for k, d in details.items():
+        g = entry_gid.get(str(k))
+        if not g:
+            continue
+        rep = gid_repr.get(g)
+        if rep is None:
+            continue
+        for ing in (d.get("ingredients") or []):
+            key = ing_key(ing)
+            if not key:
+                continue
+            bucket = ing_map.setdefault(key, set())
+            if len(bucket) < 3000:
+                bucket.add(rep)
+    dump_json(os.path.join(out, "data/index/ingredients.json"),
+              {k: sorted(v) for k, v in ing_map.items()})
+
+    titled_count = sum(1 for it in items if it.get("title") and not str(it["title"]).startswith("菜谱 #"))
+    summary = {
+        "total": len(items),
+        "titled_count": titled_count,
+        "group_count": len(cards),
+        "detail_count": len(details),
+        "missing_count": len(missing),
+        "categories": [{"name": c["name"], "count": c["count"], "key": c["key"]} for c in cats_meta],
+    }
+    dump_json(os.path.join(out, "data/index/cats.json"), summary)
+
+    manifest = dict(summary)
+    manifest.update({
+        "card_shard_size": CARD_SHARD,
+        "lookup_buckets": LOOKUP_BUCKETS,
+        "detail_buckets": DETAIL_BUCKETS,
+        "all": all_files,
+        "missing": missing_files,
+        "categories": cats_meta,
+        "search_file": "data/index/search.json",
+        "search_count": len(search),
+        "ingredients_file": "data/index/ingredients.json",
+        "cats_file": "data/index/cats.json",
+    })
+    dump_json(os.path.join(out, "data/index/manifest.json"), manifest)
+
+    by_src: dict[str, int] = {}
+    for it in items:
+        key = it.get("source", "?")
+        by_src[key] = by_src.get(key, 0) + 1
+    return {
+        "items": len(items),
+        "groups": len(cards),
+        "missing": len(missing),
+        "details": len(details),
+        "by_src": by_src,
+        "search": len(search),
+        "ingredients": len(ing_map),
+    }
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description="构建 GitHub Pages 站点")
     p.add_argument("--out", default="site")
+    p.add_argument("--skip-images", action="store_true", help="跳过图片复制（本地测试用）")
     args = p.parse_args()
 
     out = os.path.abspath(args.out)
@@ -241,8 +421,6 @@ def main() -> int:
 
     shutil.copyfile(os.path.join(STATIC, "css", "style.css"),
                     os.path.join(out, "static", "css", "style.css"))
-
-    # github-store.js 原样复制（内部逻辑不依赖站点绝对路径）
     shutil.copyfile(os.path.join(STATIC, "js", "github-store.js"),
                     os.path.join(out, "static", "js", "github-store.js"))
 
@@ -254,12 +432,8 @@ def main() -> int:
         f.write(app_js)
 
     items, details = load_data()
-    # Pages 部署在 /<repo>/ 子路径下，绝对路径会 404；本地图片统一存文件名，远端图保留 URL
     for it in items:
-        img = it.get("img") or it.get("image_url")
-        if isinstance(img, str):
-            img = img.replace("/static/images/recipes/", "").lstrip("/")
-        it["img"] = img
+        it["img"] = clean_img(it.get("img") or it.get("image_url"))
         it.pop("image_url", None)
         it["d"] = 1 if (str(it["id"]) in details) else 0
         # 香哈条目可反推来源与链接，去掉冗余字段以压缩体积
@@ -271,56 +445,15 @@ def main() -> int:
         t = x.get("title") or ""
         return bool(t) and not t.startswith("菜谱 #")
 
-    # 有标题的排前面：首屏分片即是有内容的菜谱，浏览体验优先
+    # 有标题的排前面：浏览体验优先
     items.sort(key=lambda x: (0 if _titled(x) else 1, x["id"]))
-    titled_count = sum(1 for x in items if _titled(x))
-
-    # 同名菜合并：同名不同做法归为一组，详情页展示“做法1/做法2/…”
-    groups, _buckets = build_groups(items)
-    variants = {gid: g for gid, g in groups.items() if g["n"] > 1}
-
-    # 索引分片：首片先加载，其余按需（避免一次性下载几十 MB）
-    shard_dir = os.path.join(out, "data", "index")
-    os.makedirs(shard_dir, exist_ok=True)
-    SHARD_SIZE = 5000
-    shards = []
-    for i in range(0, len(items), SHARD_SIZE):
-        chunk = items[i:i + SHARD_SIZE]
-        name = f"shard-{i // SHARD_SIZE:03d}.json"
-        with open(os.path.join(shard_dir, name), "w", encoding="utf-8") as f:
-            json.dump(chunk, f, ensure_ascii=False, separators=(",", ":"))
-        shards.append({
-            "file": name,
-            "count": len(chunk),
-            "from": chunk[0]["id"] if chunk else 0,
-            "to": chunk[-1]["id"] if chunk else 0,
-        })
-
-    cat_counter: dict[str, int] = {}
-    for it in items:
-        c = it.get("category") or "其他"
-        cat_counter[c] = cat_counter.get(c, 0) + 1
-    manifest = {
-        "total": len(items),
-        "titled_count": titled_count,
-        "group_count": len(groups),
-        "detail_count": len(details),
-        "shard_size": SHARD_SIZE,
-        "shards": shards,
-        "categories": [{"name": k, "count": v} for k, v in sorted(cat_counter.items(), key=lambda kv: -kv[1])],
-    }
-    with open(os.path.join(out, "data", "index", "manifest.json"), "w", encoding="utf-8") as f:
-        json.dump(manifest, f, ensure_ascii=False, separators=(",", ":"))
-    with open(os.path.join(out, "data", "details.json"), "w", encoding="utf-8") as f:
-        json.dump(details, f, ensure_ascii=False, separators=(",", ":"))
-    with open(os.path.join(out, "data", "variants.json"), "w", encoding="utf-8") as f:
-        json.dump(variants, f, ensure_ascii=False, separators=(",", ":"))
+    stats = build_data(out, items, details)
 
     src_img = os.path.join(STATIC, "images", "recipes")
     dst_img = os.path.join(out, "static", "images", "recipes")
     os.makedirs(dst_img, exist_ok=True)
     n_img = 0
-    if os.path.exists(src_img):
+    if not args.skip_images and os.path.exists(src_img):
         for name in os.listdir(src_img):
             if name.startswith("."):
                 continue
@@ -332,11 +465,10 @@ def main() -> int:
     with open(os.path.join(out, ".nojekyll"), "w") as f:
         f.write("")
 
-    by_src: dict[str, int] = {}
-    for it in items:
-        by_src[it.get("source", "?")] = by_src.get(it.get("source", "?"), 0) + 1
     print(f"构建完成: {out}")
-    print(f"  菜谱 {len(items)} 条 {by_src}，图片 {n_img} 个，页面 {len(PAGES)} 个")
+    print(f"  菜谱 {stats['items']} 条 {stats['by_src']}；合并 {stats['groups']} 道，"
+          f"待补全 {stats['missing']} 道，详情 {stats['details']} 条")
+    print(f"  搜索表 {stats['search']} 条，食材 {stats['ingredients']} 种，图片 {n_img} 个，页面 {len(PAGES)} 个")
     return 0
 
 

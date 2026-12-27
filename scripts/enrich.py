@@ -147,6 +147,8 @@ def main() -> int:
     ap.add_argument("--ids", default=None)
     ap.add_argument("--auto", action="store_true", help="后台自动模式：按游标挑未补全条目，无需任何令牌")
     ap.add_argument("--reparse", action="store_true")
+    ap.add_argument("--download-cover", action="store_true",
+                    help="把封面下载进仓库（默认保留源站 URL，避免仓库体积无限膨胀）")
     args = ap.parse_args()
 
     index = load(INDEX, [])
@@ -235,7 +237,7 @@ def main() -> int:
             if not args.auto:
                 with gzip.open(rp, "wt", encoding="utf-8") as f:
                     f.write(html)
-        if apply(rid, parse_html(html, entry["source_url"]), True):
+        if apply(rid, parse_html(html, entry["source_url"]), args.download_cover):
             done += 1
             d = details[str(rid)]
             log.info("补全 #%s %s（食材%d 步骤%d）", rid, titles[str(rid)]["t"], len(d["ingredients"]), len(d["steps"]))

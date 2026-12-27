@@ -150,7 +150,34 @@
       ingsEl.innerHTML = keys.length
         ? keys.map(k => `<div class="ing-line"><span>${escapeHtml(k)}</span>
             <span style="color:#8a8378">${escapeHtml([...new Set(groups[k])].join(" / "))}</span></div>`).join("")
-        : '<div style="color:#8a8378;font-size:14px">所选菜谱暂无食材信息</div>';
+        : '<div style="color:#8a8378;font-size:14px">（所选菜品暂无食材详情，正在按需加载…）</div>';
+      hydrate();
+    }
+
+    /* 列表接口只返回卡片；食材要按 id 拉取详情（每条约 45KB），命中后缓存在内存 */
+    let hydrating = false;
+    async function hydrate() {
+      if (hydrating) return;
+      const todo = picks.filter(id => !recipeCache[id] || !recipeCache[id].ingredients);
+      if (!todo.length) return;
+      hydrating = true;
+      try {
+        await Promise.all(todo.slice(0, 12).map(async id => {
+          try {
+            const d = await api(`/api/recipes/${id}`);
+            recipeCache[id] = Object.assign(recipeCache[id] || {}, {
+              title: d.title, category: d.category, image_url: d.image_url,
+              ingredients: d.ingredients || [],
+            });
+          } catch (e) {
+            // 失败也标记为已尝试，避免无限重试
+            recipeCache[id] = Object.assign(recipeCache[id] || { title: "菜谱#" + id }, { ingredients: [] });
+          }
+        }));
+      } finally {
+        hydrating = false;
+      }
+      renderPicked();
     }
 
     window.removePick = function (id) {

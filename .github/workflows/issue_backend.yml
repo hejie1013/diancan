@@ -21,6 +21,7 @@ concurrency:
 jobs:
   handle:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
 
@@ -38,12 +39,27 @@ jobs:
             --issue-number "${{ github.event.issue.number || github.event.inputs.issue }}" \
             --reply-file /tmp/reply.txt
 
+      # [补全] 立即在同一个工作流里抓取，不用等 15 分钟定时任务
+      - name: Enrich requested recipe now
+        if: startsWith(github.event.issue.title, '[补全]')
+        env:
+          TITLE: ${{ github.event.issue.title }}
+        run: |
+          set +e
+          ID=$(python -c "import os,re; m=re.search(r'(\d+)', os.environ.get('TITLE','')); print(m.group(1) if m else '')")
+          if [ -z "$ID" ]; then echo "未解析到菜谱 ID"; exit 0; fi
+          echo "立即补全菜谱 #$ID"
+          pip install --quiet requests beautifulsoup4 lxml recipe-scrapers
+          python scripts/enrich.py --ids "$ID" --limit 1
+          echo "enrich_exit=$?"
+
       - name: Commit data changes
         if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/store data/queue 2>/dev/null || true
+          git add data/store data/queue data/details.json data/titles.json \
+                  data/details_state.json data/raw static/images/recipes 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "无数据变更"
           else

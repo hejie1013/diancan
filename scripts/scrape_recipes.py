@@ -333,7 +333,10 @@ def scrape_source(sess: Session, source: str, pages: int, limit: int, known: set
         if not item:
             log.warning("[%s] 解析失败: %s", source, link)
             continue
-        item["image_path"] = download_cover(sess, item.pop("image_remote"), source, link)
+        remote = item.pop("image_remote", None)
+        # 默认只存源站 CDN 地址（可直接热链），把图片下载进仓库会让仓库无限膨胀
+        item["image_path"] = remote if os.getenv("KEEP_REMOTE_IMAGES", "1") == "1" \
+            else download_cover(sess, remote, source, link)
         out.append(item)
         log.info("[%s] %d/%d ✓ %s（食材%d 步骤%d 图%s）", source, i, len(links), item["title"],
                  len(item["ingredients"]), len(item["steps"]), item["image_path"] or "无")
@@ -391,7 +394,9 @@ def scrape_xiangha_bulk(pages: int, new_pages: int, limit: int, known: set[str],
         if not item:
             return None
         item["category"] = cat if cat not in ("最新菜谱",) else guess_category(item.get("title", ""), item.get("ingredients", []))
-        item["image_path"] = download_cover(s, item.pop("image_remote"), "xiangha", url)
+        remote = item.pop("image_remote", None)
+        item["image_path"] = remote if os.getenv("KEEP_REMOTE_IMAGES", "1") == "1" \
+            else download_cover(s, remote, "xiangha", url)
         return item
 
     with ThreadPoolExecutor(max_workers=workers) as ex:

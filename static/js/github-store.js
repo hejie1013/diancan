@@ -1,22 +1,27 @@
 /* GitHub-only 存储层（零令牌、零服务器）
  *
- * 读：静态文件（GitHub Pages 同源直读）
- *     data/index/manifest.json + data/index/shard-XXX.json   菜谱索引分片（20 万条）
- *     data/details.json                                      食材/步骤详情
- *     data/variants.json                                     同名多做法分组
- *     data/store/db.json                                     用户 / 订单 / 搭配汇总
+ * 读：
+ *   静态分片（本站 Pages，秒开）：
+ *     data/index/cats.json                  分类摘要（首屏 1KB）
+ *     data/index/manifest.json              分片清单（每片带条数）
+ *     data/index/cards/all-NNN.json         全部菜品卡片（5000/片）
+ *     data/index/cards/cat-<key>-NNN.json   单分类卡片（切分类只下一次）
+ *     data/index/cards/missing-NNN.json     待补全卡片
+ *     data/index/lookup/lookup-NNN.json     id -> 卡片（id % 512）
+ *     data/index/search.json                [id, 标题] 轻量搜索表
+ *     data/index/ingredients.json           食材 -> 菜品 id
+ *     data/variants/part-XX.json            同名多做法分组
+ *   新鲜数据（raw.githubusercontent.com，绕过 Pages 构建延迟）：
+ *     data/details/part-NNN.json            详情（id % 256）
+ *     data/store/db.json                    用户 / 订单 / 搭配
  *
- * 写：提交一个预填好的 GitHub Issue（网页只负责打开新建 Issue 页面）
- *     Issues → Actions（scripts/gh_backend.py）→ 写回 data/store/* → 回评论并关闭
- *     用户只需有 GitHub 账号，不需要任何 PAT / token
- *
- * 密码：浏览器本地 PBKDF2-SHA256(150000) 计算 salt/hash，明文密码不离开页面，
- *       登录时读 db.json 里的 hash 本地校验。
+ * 写：提交预填 GitHub Issue → Actions(scripts/gh_backend.py) → 写回 data/store/*
  */
 (function () {
   "use strict";
 
   var CFG = { owner: "liziwei626", repo: "diancan", branch: "main" };
+  var RAW_BASE = "https://raw.githubusercontent.com/" + CFG.owner + "/" + CFG.repo + "/" + CFG.branch + "/";
   var realFetch = window.fetch ? window.fetch.bind(window) : null;
 
   window.GHStore = {
@@ -27,13 +32,6 @@
   };
 
   // ---------------- 基础工具 ----------------
-  function b64decodeUtf8(b64) {
-    var bin = atob(b64.replace(/\s/g, ""));
-    var bytes = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return new TextDecoder().decode(bytes);
-  }
-
   async function pbkdf2(password, saltHex, iterations) {
     var salt = hexToBytes(saltHex);
     var key = await crypto.subtle.importKey(
@@ -60,49 +58,165 @@
     crypto.getRandomValues(b);
     return bytesToHex(b);
   }
-
-  // ---------------- 写入入口：预填 GitHub Issue ----------------
-  function newIssueUrl(title, bodyObj) {
-    var url = "https://github.com/" + CFG.owner + "/" + CFG.repo + "/issues/new?title=" +
-      encodeURIComponent(title);
-    if (bodyObj) {
-      // Issue body 就是纯 JSON（Actions 里的 gh_backend.py 直接解析它）
-      url += "&body=" + encodeURIComponent(JSON.stringify(bodyObj, null, 2));
-    }
-    return url;
+  function pad3(n) {
+    n = String(n);
+    while (n.length < 3) n = "0" + n;
+    return n;
+  }
+  function normImg(img) {
+    if (!img) return null;
+    if (img.indexOf("http") === 0) return img;
+    if (img.indexOf("static/") === 0) return img;
+    return "static/images/recipes/" + String(img).replace(/^\//, "");
+  }
+  function srcUrl(id, source) {
+    if (source === "xiangha" || !source) return "https://www.xiangha.cn/caipu/" + id + ".html";
+    return null;
   }
 
-  // ---------------- 读 data/store/db.json（直读 GitHub raw，绕开 Pages 构建延迟） ----------------
-  var RAW_BASE = "https://raw.githubusercontent.com/" + CFG.owner + "/" + CFG.repo + "/" + CFG.branch + "/";
-  var DB = null;
-  var DB_PROMISE = null;
-  async function loadDb(force) {
-    if (DB && !force) return DB;
-    if (!DB_PROMISE || force) {
-      DB_PROMISE = (async function () {
-        try {
-          var r = await realFetch(RAW_BASE + "data/store/db.json?t=" + Date.now(), { cache: "no-store" });
-          if (!r.ok) {
-            r = await realFetch("data/store/db.json?t=" + Date.now(), { cache: "no-store" });
-          }
-          if (r.ok) {
-            DB = await r.json();
-          } else {
-            DB = { users: {}, orders: {}, combos: {} };
-          }
-        } catch (e) {
-          DB = { users: {}, orders: {}, combos: {} };
-        }
-        if (!DB.users) DB.users = {};
-        if (!DB.orders) DB.orders = {};
-        if (!DB.combos) DB.combos = {};
-        return DB;
-      })();
-    }
-    return DB_PROMISE;
+  // ---------------- 通用 JSON 读取（内存缓存 + 可绕过缓存） ----------------
+  var CACHE = {};
+  function jget(path, opt) {
+    opt = opt || {};
+    var key = (opt.raw ? "raw:" : "pg:") + path;
+    if (!opt.fresh && CACHE[key]) return CACHE[key];
+    var url = opt.raw ? RAW_BASE + path + (opt.fresh ? "?t=" + Date.now() : "") : path;
+    var p = (async function () {
+      try {
+        var r = await realFetch(url, { cache: opt.raw ? "no-store" : "no-cache" });
+        if (!r.ok) return null;
+        return await r.json();
+      } catch (e) {
+        return null;
+      }
+    })();
+    if (!opt.fresh) CACHE[key] = p;
+    return p;
   }
 
-  // ---------------- 会话 / 购物车（本地） ----------------
+  // ---------------- 清单 / 分类 ----------------
+  var CATS = null;
+  var MANIFEST = null;
+  var EMPTY_MANIFEST = {
+    total: 0, titled_count: 0, group_count: 0, detail_count: 0, missing_count: 0,
+    lookup_buckets: 512, detail_buckets: 256, all: [], missing: [], categories: [],
+  };
+
+  async function cats() {
+    if (CATS) return CATS;
+    CATS = (await jget("data/index/cats.json")) || (await manifest());
+    return CATS;
+  }
+  async function manifest() {
+    if (MANIFEST) return MANIFEST;
+    MANIFEST = (await jget("data/index/manifest.json")) || EMPTY_MANIFEST;
+    if (!MANIFEST.all) MANIFEST = EMPTY_MANIFEST;
+    return MANIFEST;
+  }
+  function catEntry(m, name) {
+    var arr = m.categories || [];
+    for (var i = 0; i < arr.length; i++) if (arr[i].name === name) return arr[i];
+    return null;
+  }
+
+  // ---------------- 卡片 ----------------
+  function cardOf(a) {
+    return {
+      id: a[0],
+      title: a[1],
+      category: a[2] || "其他",
+      image_url: normImg(a[3]),
+      n: a[4] || 1,
+      has_detail: !!a[5],
+      g: a[6] || null,
+      source: a[7] || "xiangha",
+    };
+  }
+  function cardFromLookup(a) {
+    return {
+      id: a[0], title: a[1], category: a[2] || "其他", image_url: normImg(a[3]),
+      n: 1, has_detail: true, g: a[4] || null, source: a[5] || "xiangha",
+    };
+  }
+
+  /* 分片分页：按清单里的条数跳过整片，只下载当前页所在的那一片 */
+  async function pageOf(files, page, size) {
+    var start = (page - 1) * size;
+    var acc = 0;
+    var out = [];
+    for (var i = 0; i < files.length; i++) {
+      var f = files[i][0], c = files[i][1];
+      if (acc + c <= start) { acc += c; continue; }
+      var arr = await jget(f);
+      if (!arr) { acc += c; continue; }
+      for (var k = 0; k < arr.length; k++) {
+        if (acc >= start && out.length < size) out.push(cardOf(arr[k]));
+        acc++;
+        if (out.length >= size) return out;
+      }
+    }
+    return out;
+  }
+
+  /* id -> 卡片：只下载涉及的 lookup 桶 */
+  async function cardsByIds(ids) {
+    var m = await manifest();
+    var nb = m.lookup_buckets || 512;
+    var buckets = {};
+    ids.forEach(function (id) {
+      var b = Number(id) % nb;
+      (buckets[b] = buckets[b] || []).push(Number(id));
+    });
+    var found = {};
+    await Promise.all(Object.keys(buckets).map(async function (b) {
+      var rows = await jget("data/index/lookup/lookup-" + pad3(b) + ".json");
+      if (!rows) return;
+      var want = {};
+      buckets[b].forEach(function (id) { want[id] = 1; });
+      for (var i = 0; i < rows.length; i++) {
+        if (want[rows[i][0]]) found[rows[i][0]] = cardFromLookup(rows[i]);
+      }
+    }));
+    return ids.map(function (id) { return found[Number(id)]; }).filter(Boolean);
+  }
+
+  async function cardById(id) {
+    var list = await cardsByIds([id]);
+    return list.length ? list[0] : null;
+  }
+
+  // ---------------- 详情（raw，永远是 Actions 最新写入的） ----------------
+  async function detailOf(id, fresh) {
+    var m = await manifest();
+    var nb = m.detail_buckets || 256;
+    var b = Number(id) % nb;
+    var part = await jget("data/details/part-" + pad3(b) + ".json", { raw: true, fresh: !!fresh });
+    if (!part) return null;
+    return part[id] || part[String(id)] || null;
+  }
+
+  async function variantGroup(gid) {
+    if (!gid || gid.length < 2) return null;
+    var part = await jget("data/variants/part-" + gid.slice(0, 2) + ".json");
+    if (!part) return null;
+    return part[gid] || null;
+  }
+
+  // ---------------- 搜索 ----------------
+  var SEARCH = null;
+  async function searchTable() {
+    if (SEARCH) return SEARCH;
+    SEARCH = (await jget("data/index/search.json")) || [];
+    return SEARCH;
+  }
+  var ING = null;
+  async function ingredients() {
+    if (ING) return ING;
+    ING = (await jget("data/index/ingredients.json")) || {};
+    return ING;
+  }
+
+  // ---------------- 会话 / 购物车 ----------------
   function session() {
     try { return JSON.parse(localStorage.getItem("session_user") || "null"); } catch (e) { return null; }
   }
@@ -124,126 +238,32 @@
     if (k) localStorage.setItem(k, JSON.stringify(c));
   }
 
-  // ---------------- 菜谱（分片索引 + 按需详情） ----------------
-  var RECIPES = null;
-  var MANIFEST = null;
-  var LOADED = 0;
-  var ALL_PROMISE = null;
-  var DETAILS = null;
-  var DETAILS_PROMISE = null;
-  var VARIANTS = null;
-  var VARIANTS_PROMISE = null;
-
-  async function ensureVariants() {
-    if (VARIANTS) return VARIANTS;
-    if (!VARIANTS_PROMISE) {
-      VARIANTS_PROMISE = (async function () {
-        try {
-          var r = await realFetch("data/variants.json", { cache: "no-cache" });
-          VARIANTS = r.ok ? await r.json() : {};
-        } catch (e) {
-          VARIANTS = {};
-        }
-        return VARIANTS;
+  // ---------------- db.json（raw，写入后 1 分钟内可见） ----------------
+  var DB = null;
+  var DB_PROMISE = null;
+  async function loadDb(force) {
+    if (DB && !force) return DB;
+    if (!DB_PROMISE || force) {
+      DB_PROMISE = (async function () {
+        var d = await jget("data/store/db.json", { raw: true, fresh: true });
+        if (!d) d = await jget("data/store/db.json", { fresh: true });
+        if (!d) d = { users: {}, orders: {}, combos: {} };
+        if (!d.users) d.users = {};
+        if (!d.orders) d.orders = {};
+        if (!d.combos) d.combos = {};
+        DB = d;
+        return DB;
       })();
     }
-    return VARIANTS_PROMISE;
+    return DB_PROMISE;
   }
 
-  function normalize(x) {
-    var img = x.img || x.image_url || null;
-    if (img && img.charAt(0) === "/") img = img.replace(/^\//, "");
-    if (img && img.indexOf("http") !== 0 && img.indexOf("static/") !== 0) {
-      img = "static/images/recipes/" + img;
-    }
-    x.img = img;
-    x.image_url = img;
-    if (!x.source) x.source = "xiangha";
-    if (!x.source_url) x.source_url = "https://www.xiangha.cn/caipu/" + x.id + ".html";
-    if (typeof x.has_detail === "undefined") {
-      x.has_detail = x.d === 1 || !!(x.ingredients && x.ingredients.length);
-    }
-    if (!x.title) x.title = "菜谱 #" + x.id;
-    return x;
-  }
-
-  async function recipes() {
-    if (RECIPES) return RECIPES;
-    var m = await realFetch("data/index/manifest.json", { cache: "no-cache" });
-    if (m.ok) {
-      MANIFEST = await m.json();
-      RECIPES = [];
-      await loadShard(0);
-      return RECIPES;
-    }
-    var r = await realFetch("data/index.json", { cache: "no-cache" });
-    if (!r.ok) r = await realFetch("data/recipes.json", { cache: "no-cache" });
-    var data = await r.json();
-    RECIPES = data.map(normalize);
-    return RECIPES;
-  }
-
-  async function loadShard(i) {
-    if (!MANIFEST || i >= MANIFEST.shards.length || i < LOADED) return;
-    var sh = MANIFEST.shards[i];
-    var r = await realFetch("data/index/" + sh.file, { cache: "no-cache" });
-    if (!r.ok) return;
-    var arr = await r.json();
-    for (var k = 0; k < arr.length; k++) RECIPES.push(normalize(arr[k]));
-    LOADED = Math.max(LOADED, i + 1);
-  }
-
-  async function ensureCount(n) {
-    while (MANIFEST && RECIPES.length < n && LOADED < MANIFEST.shards.length) {
-      await loadShard(LOADED);
-    }
-  }
-
-  async function ensureAll() {
-    if (!MANIFEST) return RECIPES;
-    if (!ALL_PROMISE) {
-      ALL_PROMISE = (async function () {
-        for (var i = LOADED; i < MANIFEST.shards.length; i++) await loadShard(i);
-      })();
-    }
-    return ALL_PROMISE;
-  }
-
-  async function ensureDetails() {
-    if (DETAILS) return DETAILS;
-    if (!DETAILS_PROMISE) {
-      DETAILS_PROMISE = (async function () {
-        try {
-          var r = await realFetch("data/details.json", { cache: "no-cache" });
-          DETAILS = r.ok ? await r.json() : {};
-        } catch (e) {
-          DETAILS = {};
-        }
-        return DETAILS;
-      })();
-    }
-    return DETAILS_PROMISE;
-  }
-
-  function withDetail(entry, details) {
-    var d = details && (details[entry.id] || details[String(entry.id)]);
-    return {
-      id: entry.id,
-      title: entry.title,
-      source: entry.source || "xiangha",
-      category: entry.category || "其他",
-      source_url: entry.source_url,
-      image_url: entry.img || entry.image_url || null,
-      has_detail: !!d,
-      ingredients: d ? d.ingredients : [],
-      steps: d ? d.steps : [],
-      description: d ? d.description : null,
-    };
-  }
-
-  function findRecipe(list, id) {
-    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
-    return null;
+  // ---------------- 写入入口：预填 GitHub Issue ----------------
+  function newIssueUrl(title, bodyObj) {
+    var url = "https://github.com/" + CFG.owner + "/" + CFG.repo + "/issues/new?title=" +
+      encodeURIComponent(title);
+    if (bodyObj) url += "&body=" + encodeURIComponent(JSON.stringify(bodyObj, null, 2));
+    return url;
   }
 
   // ---------------- 响应封装 ----------------
@@ -256,141 +276,132 @@
   function result(status, detail) { return { __status: status, __body: { detail: detail } }; }
   function ok(body, status) { return { __status: status || 200, __body: body }; }
 
-  // ---------------- 路由处理 ----------------
+  // ---------------- 路由 ----------------
   async function handle(method, path, query, body) {
     var m;
 
     if (path === "/api/health") {
       return ok({ status: "ok", app: "菜谱小站", storage: "github-pages+issues" });
     }
-
     if (path === "/api/store/status") {
       return ok({ configured: true, mode: "issues", owner: CFG.owner, repo: CFG.repo, branch: CFG.branch });
     }
 
-    // ---- 分类统计 ----
-    var R = await recipes();
+    // ---- 分类（只读 1KB 摘要，不再触发全量索引下载） ----
     if (path === "/api/categories" && method === "GET") {
-      if (MANIFEST) {
-        return ok({
-          total: MANIFEST.total,
-          group_count: MANIFEST.group_count || MANIFEST.titled_count,
-          titled_count: MANIFEST.titled_count,
-          detail_count: MANIFEST.detail_count,
-          items: MANIFEST.categories,
-        });
-      }
-      var Dm = await ensureDetails();
-      var counter = {};
-      var gseen = {};
-      var gc = 0;
-      R.forEach(function (r) {
-        var c = r.category || "其他";
-        counter[c] = (counter[c] || 0) + 1;
-        if (!r.title || r.title.indexOf("菜谱 #") === 0) return;
-        var gk = r.g || ("id" + r.id);
-        if (!gseen[gk]) { gseen[gk] = 1; gc++; }
+      var c0 = await cats();
+      return ok({
+        total: c0.total || 0,
+        group_count: c0.group_count || 0,
+        titled_count: c0.titled_count || c0.group_count || 0,
+        detail_count: c0.detail_count || 0,
+        missing_count: c0.missing_count || 0,
+        items: (c0.categories || []).map(function (x) { return { name: x.name, count: x.count }; }),
       });
-      var arr = Object.keys(counter).map(function (k) {
-        return { name: k, count: counter[k] };
-      }).sort(function (a, b) { return b.count - a.count; });
-      return ok({ total: R.length, group_count: gc, titled_count: gc, detail_count: Object.keys(Dm).length, items: arr });
     }
 
+    // ---- 列表：无筛选按页拉一片；分类只拉该分类；搜索只拉涉及的分桶 ----
     if (path === "/api/recipes" && method === "GET") {
-      var q = (query.get("q") || "").toLowerCase();
-      var src = query.get("source") || "";
+      var mf = await manifest();
+      var q = (query.get("q") || "").trim();
       var cat = query.get("category") || "";
-      var detail = query.get("detail") || ""; // missing | ready
+      var detail = query.get("detail") || "";
       var page = Math.max(1, Number(query.get("page") || 1));
-      var size = Math.max(1, Number(query.get("page_size") || 20));
-      // 有筛选条件时需要全量索引；纯浏览按页拉分片
-      if (q || cat || detail) await ensureAll();
-      else await ensureCount(page * size);
-      var list = R.filter(function (r) {
-        if (!q && !cat && !detail && (!r.title || r.title.indexOf("菜谱 #") === 0)) return false;
-        if (src && r.source !== src) return false;
-        if (cat && (r.category || "其他") !== cat) return false;
-        if (detail === "missing" && r.has_detail) return false;
-        if (detail === "ready" && !r.has_detail) return false;
-        if (q && (r.title || "").toLowerCase().indexOf(q) < 0) return false;
-        return true;
-      });
-      var totalCount = MANIFEST
-        ? (q || cat || detail ? null : (MANIFEST.group_count || MANIFEST.titled_count || MANIFEST.total))
-        : null;
-      // 同名菜合并：同一组只展示一张卡片
-      var seen = {};
-      var deduped = [];
-      list.forEach(function (r) {
-        var k = r.g || ("id" + r.id);
-        if (seen[k]) return;
-        seen[k] = 1;
-        deduped.push(r);
-      });
-      list = deduped;
-      if (totalCount === null) totalCount = list.length;
-      var s = (page - 1) * size;
-      var items = list.slice(s, s + size).map(function (x) {
-        return {
-          id: x.id, title: x.title, source: x.source, category: x.category,
-          source_url: x.source_url, image_url: x.img, has_detail: !!x.has_detail,
-          g: x.g || null, n: x.n || 1,
-        };
-      });
-      return ok({ total: totalCount, page: page, page_size: size, items: items });
+      var size = Math.max(1, Number(query.get("page_size") || 24));
+      var items = [];
+      var total = 0;
+
+      if (q) {
+        var table = await searchTable();
+        var needle = q.toLowerCase();
+        var hit = [];
+        for (var i = 0; i < table.length; i++) {
+          if (String(table[i][1]).toLowerCase().indexOf(needle) >= 0) hit.push(table[i][0]);
+        }
+        total = hit.length;
+        items = await cardsByIds(hit.slice((page - 1) * size, page * size));
+      } else if (cat) {
+        var ce = catEntry(mf, cat);
+        total = ce ? ce.count : 0;
+        items = ce ? await pageOf(ce.files, page, size) : [];
+      } else if (detail === "missing") {
+        total = mf.missing_count || 0;
+        items = await pageOf(mf.missing || [], page, size);
+      } else if (detail === "ready") {
+        // 有详情的菜品数量有限：直接按 id 表过滤（懒加载，命中缓存后瞬时）
+        var ing2 = await ingredients();
+        var readyIds = {};
+        Object.keys(ing2).forEach(function (k) {
+          (ing2[k] || []).forEach(function (id) { readyIds[id] = 1; });
+        });
+        var ids = Object.keys(readyIds).map(Number).sort(function (a, b) { return a - b; });
+        total = ids.length;
+        items = await cardsByIds(ids.slice((page - 1) * size, page * size));
+      } else {
+        total = mf.group_count || 0;
+        items = await pageOf(mf.all || [], page, size);
+      }
+      return ok({ total: total, page: page, page_size: size, items: items });
     }
+
+    // ---- 按食材反查：读预生成的倒排表（600KB），不下 10MB 详情 ----
     if (path === "/api/recipes/search") {
-      var ing = (query.get("ingredient") || "").toLowerCase();
+      var ing = (query.get("ingredient") || "").trim().toLowerCase();
       var page2 = Math.max(1, Number(query.get("page") || 1));
       var size2 = Math.max(1, Number(query.get("page_size") || 20));
-      await ensureAll();
-      var Ds = await ensureDetails();
-      var hit = R.filter(function (r) {
-        var dd = Ds[r.id] || Ds[String(r.id)];
-        return dd && (dd.ingredients || []).some(function (x) {
-          return String(x).toLowerCase().indexOf(ing) >= 0;
+      var map = await ingredients();
+      var ids2 = [];
+      if (ing) {
+        Object.keys(map).forEach(function (k) {
+          if (k.toLowerCase().indexOf(ing) >= 0) ids2 = ids2.concat(map[k]);
         });
-      });
-      var s2 = (page2 - 1) * size2;
-      var items2 = hit.slice(s2, s2 + size2).map(function (x) {
-        return {
-          id: x.id, title: x.title, source: x.source, category: x.category,
-          source_url: x.source_url, image_url: x.img, has_detail: true,
-        };
-      });
-      return ok({ total: hit.length, page: page2, page_size: size2, items: items2 });
+      }
+      var seen2 = {};
+      var uniq = [];
+      ids2.forEach(function (i) { if (!seen2[i]) { seen2[i] = 1; uniq.push(i); } });
+      uniq.sort(function (a, b) { return a - b; });
+      var cards2 = await cardsByIds(uniq.slice((page2 - 1) * size2, page2 * size2));
+      return ok({ total: uniq.length, page: page2, page_size: size2, items: cards2 });
     }
+
+    // ---- 详情：1 张卡片 + 1 个详情桶（约 45KB），多做法再拉详情桶 ----
     m = path.match(/^\/api\/recipes\/(\d+)$/);
     if (m) {
       var rid = Number(m[1]);
-      var one = findRecipe(R, rid);
-      if (!one) {
-        await ensureAll();
-        one = findRecipe(R, rid);
-      }
-      if (!one) return result(404, "菜谱不存在");
-      var Dt = await ensureDetails();
-      var out = withDetail(one, Dt);
-      if (one.g) {
-        var V = await ensureVariants();
-        var grp = V[one.g];
+      var fresh = query.get("fresh") === "1";
+      var entry = await cardById(rid);
+      if (!entry) return result(404, "菜谱不存在");
+      var d = await detailOf(rid, fresh);
+      var out = {
+        id: rid,
+        title: entry.title,
+        category: entry.category,
+        source: entry.source,
+        source_url: srcUrl(rid, entry.source),
+        image_url: entry.image_url,
+        has_detail: !!d,
+        ingredients: d ? d.ingredients : [],
+        steps: d ? d.steps : [],
+        description: d ? d.description : null,
+      };
+      if (entry.g) {
+        var grp = await variantGroup(entry.g);
         if (grp && grp.n > 1) {
           out.group = { title: grp.t, total: grp.n };
-          out.variants = grp.v.map(function (v, i) {
-            var dd = Dt[v.id] || Dt[String(v.id)];
-            var vimg = v.img || null;
-            if (vimg && vimg.indexOf("http") !== 0) vimg = "static/images/recipes/" + vimg;
+          // 做法太多时只返回前 24 个标签，避免一次拉几百个详情分桶
+          out.variants = grp.v.slice(0, 24).map(function (x, idx) {
+            var inline = x[0] === rid ? d : null;
             return {
-              index: i + 1,
-              id: v.id,
-              title: v.title,
-              image_url: vimg,
-              has_detail: !!dd,
-              ingredients: dd ? dd.ingredients : [],
-              steps: dd ? dd.steps : [],
-              description: dd ? dd.description : null,
-              source_url: "https://www.xiangha.cn/caipu/" + v.id + ".html",
+              index: idx + 1,
+              id: x[0],
+              title: x[1],
+              image_url: normImg(x[2]),
+              has_detail: !!(x[3] || inline),
+              ingredients: inline ? inline.ingredients : null,
+              steps: inline ? inline.steps : null,
+              description: inline ? inline.description : null,
+              lazy: !inline && !!x[3],
+              source_url: srcUrl(x[0], "xiangha"),
             };
           });
         }
@@ -398,7 +409,7 @@
       return ok(out);
     }
 
-    // ---- 认证（读 db.json 本地校验；注册 = 提交 GitHub Issue） ----
+    // ---- 认证 ----
     if (path === "/api/auth/me" && method === "GET") {
       return ok(session());
     }
@@ -409,8 +420,7 @@
       if (String(body.password || "").length < 8) return result(400, "密码至少 8 个字符");
       if (!/^[\w\u4e00-\u9fa5.-]{3,64}$/.test(uname)) return result(400, "用户名含非法字符");
       var db = await loadDb();
-      var low = uname.toLowerCase();
-      if (db.users[low]) return result(400, "用户名已被占用");
+      if (db.users[uname.toLowerCase()]) return result(400, "用户名已被占用");
       for (var uk in db.users) {
         if (String(db.users[uk].email || "").toLowerCase() === email.toLowerCase()) {
           return result(400, "邮箱已被占用");
@@ -418,18 +428,17 @@
       }
       var salt = randHex(16);
       var hash = await pbkdf2(body.password, salt);
-      var issueUrl = newIssueUrl("[注册] " + uname, {
-        email: email || (uname + "@users.noreply.github.com"),
-        salt: salt,
-        hash: hash,
-        iterations: 150000,
-      });
       return ok({
         username: uname,
         email: email,
         role: "user",
         pending: true,
-        issue_url: issueUrl,
+        issue_url: newIssueUrl("[注册] " + uname, {
+          email: email || (uname + "@users.noreply.github.com"),
+          salt: salt,
+          hash: hash,
+          iterations: 150000,
+        }),
       }, 201);
     }
     if (path === "/api/auth/login" && method === "POST") {
@@ -460,20 +469,21 @@
       return ok({ detail: "已登出" });
     }
 
-    // ---- 购物车（本地，多用户隔离） ----
+    // ---- 购物车（本地） ----
     var me = session();
     if (path.indexOf("/api/cart") === 0) {
       if (!me) return result(401, "请先登录");
       var cart = getCart();
-      // 购物车里的菜可能落在未加载的分片里
-      var missing = Object.keys(cart).some(function (id) { return !findRecipe(R, Number(id)); });
-      if (missing) await ensureAll();
+      var cartIds = Object.keys(cart).map(Number);
+      var cartCards = cartIds.length ? await cardsByIds(cartIds) : [];
+      var byId = {};
+      cartCards.forEach(function (c) { byId[c.id] = c; });
 
       var cartOut = function () {
         var citems = [];
         var total = 0;
         Object.keys(cart).sort(function (a, b) { return Number(a) - Number(b); }).forEach(function (id) {
-          var r = findRecipe(R, Number(id));
+          var r = byId[Number(id)];
           citems.push({
             recipe_id: Number(id),
             title: r ? r.title : "(已下架)",
@@ -488,9 +498,11 @@
       if (path === "/api/cart" && method === "GET") return ok(cartOut());
       if (path === "/api/cart" && method === "POST") {
         var crid = Number(body.recipe_id);
-        if (!findRecipe(R, crid)) return result(404, "菜谱不存在");
+        var added = await cardById(crid);
+        if (!added) return result(404, "菜谱不存在");
         cart[crid] = Math.min(99, (cart[crid] || 0) + Math.max(1, Number(body.quantity) || 1));
         setCart(cart);
+        byId[crid] = added;
         return ok(cartOut());
       }
       m = path.match(/^\/api\/cart\/(\d+)$/);
@@ -509,19 +521,21 @@
       }
     }
 
-    // ---- 订单（读 db.json；下单 = 提交 GitHub Issue） ----
+    // ---- 订单 ----
     if (path.indexOf("/api/orders") === 0) {
       if (!me) return result(401, "请先登录");
 
       if (path === "/api/orders" && method === "POST") {
         var cart2 = getCart();
-        var ids = Object.keys(cart2);
-        if (!ids.length) return result(400, "购物车是空的");
-        var oitems = ids.map(function (id) {
-          var r0 = findRecipe(R, Number(id));
+        var ids3 = Object.keys(cart2);
+        if (!ids3.length) return result(400, "购物车是空的");
+        var cds = await cardsByIds(ids3.map(Number));
+        var cby = {};
+        cds.forEach(function (c) { cby[c.id] = c; });
+        var oitems = ids3.map(function (id) {
+          var r0 = cby[Number(id)];
           return { recipe_id: Number(id), recipe_title: r0 ? r0.title : null, quantity: cart2[id] };
         });
-        var issueUrl2 = newIssueUrl("[下单] " + me.username, { items: oitems });
         setCart({});
         return ok({
           id: null,
@@ -529,7 +543,7 @@
           status: "pending",
           items: oitems,
           pending: true,
-          issue_url: issueUrl2,
+          issue_url: newIssueUrl("[下单] " + me.username, { items: oitems }),
         }, 201);
       }
 
@@ -537,9 +551,8 @@
       var all = Object.keys(db3.orders).map(function (k) { return db3.orders[k]; });
 
       if (path === "/api/orders" && method === "GET") {
-        var mine = all.filter(function (o) { return o.username === me.username; })
-          .sort(function (a, b) { return b.id - a.id; });
-        return ok(mine);
+        return ok(all.filter(function (o) { return o.username === me.username; })
+          .sort(function (a, b) { return b.id - a.id; }));
       }
       m = path.match(/^\/api\/orders\/(\d+)$/);
       if (m && method === "GET") {
@@ -549,7 +562,7 @@
       }
     }
 
-    // ---- 管理员（读 db.json；确认/取消 = 提交 GitHub Issue，仅仓库管理员账号有效） ----
+    // ---- 管理员 ----
     if (path.indexOf("/api/admin") === 0) {
       if (!me) return result(401, "请先登录");
       if (me.role !== "admin") return result(403, "需要管理员权限");
@@ -557,7 +570,7 @@
       if (path === "/api/admin/orders" && method === "GET") {
         var st = query.get("status") || "";
         var db4 = await loadDb(true);
-        var filtered = Object.keys(db4.orders).map(function (k) { return db4.orders[k]; })
+        return ok(Object.keys(db4.orders).map(function (k) { return db4.orders[k]; })
           .filter(function (o) { return !st || o.status === st; })
           .sort(function (a, b) { return b.id - a.id; })
           .map(function (o) {
@@ -565,8 +578,7 @@
               id: o.id, user_id: o.username, username: o.username, status: o.status,
               created_at: o.created_at, notified_at: o.notified_at, items: o.items,
             };
-          });
-        return ok(filtered);
+          }));
       }
       m = path.match(/^\/api\/admin\/orders\/(\d+)\/status$/);
       if (m && method === "PATCH") {
@@ -582,47 +594,50 @@
       }
     }
 
-    // ---- 按需补全队列（提交 Issue [补全] id，Actions 写入 data/queue） ----
+    // ---- 按需补全 ----
     if (path === "/api/queue" && method === "POST") {
       var qid = Number(body.id);
       if (!qid) return result(400, "缺少菜谱ID");
-      var qitem = findRecipe(R, qid);
-      if (!qitem) return result(404, "菜谱不存在");
-      if (qitem.has_detail) return ok({ queued: false, has_detail: true });
+      var qentry = await cardById(qid);
+      if (!qentry) return result(404, "菜谱不存在");
+      var qd = await detailOf(qid, false);
+      if (qd) return ok({ queued: false, has_detail: true });
       return ok({
         queued: true,
         has_detail: false,
         issue_url: newIssueUrl("[补全] " + qid, null),
+        eta_seconds: 90,
       });
     }
 
-    // ---- 自由搭配（读 db.json；保存 = 提交 GitHub Issue） ----
+    // ---- 自由搭配 ----
     if (path.indexOf("/api/combos") === 0) {
       if (!me) return result(401, "请先登录");
 
       if (path === "/api/combos" && method === "GET") {
         var db5 = await loadDb(true);
-        var cmine = Object.keys(db5.combos).map(function (k) { return db5.combos[k]; })
+        return ok(Object.keys(db5.combos).map(function (k) { return db5.combos[k]; })
           .filter(function (c) { return c.username === me.username; })
-          .sort(function (a, b) { return b.id - a.id; });
-        return ok(cmine);
+          .sort(function (a, b) { return b.id - a.id; }));
       }
       if (path === "/api/combos" && method === "POST") {
         var cids = body.recipe_ids || [];
         if (!cids.length) return result(400, "请至少选择一道菜");
+        var ccards = await cardsByIds(cids.map(Number));
+        var cby2 = {};
+        ccards.forEach(function (c) { cby2[c.id] = c; });
         var citems2 = cids.map(function (id) {
-          var r = findRecipe(R, Number(id));
+          var r = cby2[Number(id)];
           return { recipe_id: Number(id), title: r ? r.title : null };
         });
+        var title2 = String(body.title || "我的搭配");
         return ok({
           id: null,
           username: me.username,
-          title: String(body.title || "我的搭配"),
+          title: title2,
           items: citems2,
           pending: true,
-          issue_url: newIssueUrl("[保存搭配] " + me.username, {
-            title: String(body.title || "我的搭配"), items: citems2,
-          }),
+          issue_url: newIssueUrl("[保存搭配] " + me.username, { title: title2, items: citems2 }),
         }, 201);
       }
       m = path.match(/^\/api\/combos\/(\d+)$/);

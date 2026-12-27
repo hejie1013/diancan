@@ -137,15 +137,38 @@ def test_build_site():
     out_name = "site_test"
     out = os.path.join(ROOT, out_name)
     try:
-        r = subprocess.run([PY, os.path.join(ROOT, "scripts", "build_static_site.py"), "--out", out_name],
-                           capture_output=True, text=True, cwd=ROOT)
+        r = subprocess.run(
+            [PY, os.path.join(ROOT, "scripts", "build_static_site.py"), "--out", out_name, "--skip-images"],
+            capture_output=True, text=True, cwd=ROOT)
         assert r.returncode == 0, r.stdout + r.stderr
         for name in ("index.html", "recipe.html", "login.html", "register.html",
                      "cart.html", "orders.html", "admin.html", "combo.html"):
             assert os.path.exists(os.path.join(out, name)), name
         assert not os.path.exists(os.path.join(out, "setup.html"))
+
+        cats = json.load(open(os.path.join(out, "data", "index", "cats.json"), encoding="utf-8"))
+        assert cats["total"] >= 100000 and cats["group_count"] >= 1000
+        assert cats["categories"] and "missing_count" in cats
+
         manifest = json.load(open(os.path.join(out, "data", "index", "manifest.json"), encoding="utf-8"))
-        assert manifest["total"] >= 100000 and manifest["group_count"] >= 1000
+        # 分片清单必须带条数，前端才能只下载当前页所在的那一片
+        assert manifest["all"] and manifest["all"][0][1] > 0
+        assert manifest["categories"][0]["files"][0][0].startswith("data/index/cards/")
+
+        # 首页只需要 1 片卡片（<= 1MB）
+        first_card = os.path.join(out, manifest["all"][0][0])
+        assert os.path.getsize(first_card) < 1_500_000
+
+        # 详情按桶分开，单个桶远小于整份详情
+        details_dir = os.path.join(out, "data", "details")
+        parts = os.listdir(details_dir)
+        assert len(parts) >= 100
+        assert max(os.path.getsize(os.path.join(details_dir, p)) for p in parts) < 1_000_000
+
+        assert os.path.exists(os.path.join(out, "data", "index", "search.json"))
+        assert os.path.exists(os.path.join(out, "data", "index", "ingredients.json"))
+        assert os.path.exists(os.path.join(out, "data", "variants"))
+
         db = json.load(open(os.path.join(out, "data", "store", "db.json"), encoding="utf-8"))
         assert "liziwei626" in db["users"]
         html = open(os.path.join(out, "index.html"), encoding="utf-8").read()

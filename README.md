@@ -16,11 +16,11 @@
 | 组件 | 位置 | 说明 |
 | :--- | :--- | :--- |
 | 前端 | GitHub Pages | 原生 HTML/CSS/JS，静态托管（`static/` → `site/`） |
-| 读数据 | `data/index/*` + `data/details.json` + `data/store/db.json` | 浏览器直读，零令牌 |
+| 读数据 | `data/index/*` 分片 + `data/details/*` 分桶 + `data/store/db.json` | 浏览器直读，零令牌；分片按需下载 |
 | 写数据 | GitHub Issues | 网页生成预填好的 Issue，用户点 Create 提交 |
 | 业务后端 | Actions + `scripts/gh_backend.py` | 监听 `issues: [opened]`，执行指令并回评论、关 Issue |
 | 菜谱采集 | Actions + `scripts/scrape_recipes.py` / `build_index.py` | 每日 / 按需抓取，提交回仓库 |
-| 自动补全 | Actions + `scripts/enrich.py --auto` | 每 15 分钟补 250 条标题/封面/食材/步骤 |
+| 自动补全 | Actions + `scripts/enrich.py` | `[补全]` Issue 立即抓取（约 1 分钟）；`--auto` 每 15 分钟兜底 |
 | 订单通知 | Actions + `scripts/notify_new_orders.py` | 每 10 分钟推送 QQ / 企业微信 |
 
 ```
@@ -108,9 +108,11 @@ python scripts/make_user.py --username liziwei626 --password 新密码 --role ad
 
 ### 2. 按需补全（`scripts/enrich.py`）
 - 队列 `data/queue/*.json`（详情页点「抓取完整做法」→ `[补全]` Issue 写入）
+- **不再等定时任务**：`issue_backend.yml` 在同一个 Issue 工作流里立即抓取这一条并提交，约 1 分钟
 - 解析优先 `recipe-scrapers`（离线 `scrape_html(html, online=False)`），失败回退 BeautifulSoup
-- 写入 `data/details.json` + `data/titles.json`，同时回填封面
-- `--auto` 模式：`auto_enrich.yml` 每 15 分钟 250 条（游标 `data/details_state.json`）
+- 写入 `data/details.json` + `data/titles.json`；**默认不再把封面下载进仓库**，直接用源站 CDN 地址
+- 网页读详情走 `raw.githubusercontent.com`，Actions 提交后立刻可见，不用等 Pages 重建
+- `--auto` 模式：`auto_enrich.yml` 每 15 分钟 250 条（游标 `data/details_state.json`），作为兜底
 - `--reparse`：离线重解析已有 HTML，不发请求
 
 ### 3. 标题批量补全（`scripts/fill_titles.py`）
@@ -121,7 +123,8 @@ python scripts/make_user.py --username liziwei626 --password 新密码 --role ad
 ### 4. 同名菜合并（`做法1 / 做法2 / …`）
 - 构建时按归一化菜名（去括号、去空格、去「的做法 / 家常版 / 正宗」等后缀）分组
 - 同名合并为一张卡片标注「N 种做法」，详情页标签页切换
-- 产物：`data/variants.json`；索引条目带 `g`（组 ID）与 `n`（做法数）
+- 产物：`data/variants/part-XX.json`；卡片带 `g`（组 ID）与 `n`（做法数）
+- 做法很多时（如可乐鸡翅 300+ 种）只渲染前 24 个标签，**点到哪一条才下载哪一条的详情**
 
 ### 5. 订单通知（`scripts/notify_new_orders.py`）
 - `notify.yml` 每 10 分钟扫 `data/store/orders/*.json` 中 `status=pending` 且 `notified_at` 为空
@@ -164,9 +167,9 @@ python scripts/make_user.py --username liziwei626 --password 新密码 --role ad
 
 ```bash
 pip install -r requirements.txt
-python scripts/build_static_site.py --out site      # 构建 Pages 站点
-python -m http.server -d site 8000                  # 本地预览（相对路径可用）
-pytest -q                                           # 测试脚本 + 构建产物
+python scripts/build_static_site.py --out site --skip-images   # 构建（--skip-images 本地快速预览）
+python -m http.server -d site 8000                             # 本地预览（相对路径可用）
+pytest -q                                                      # 测试脚本 + 构建产物
 ```
 
 Issue 后端本地调试（不联网）：
@@ -187,8 +190,23 @@ python scripts/gh_backend.py --rebuild-db           # 重建 data/store/db.json
 
 ## 七、数据现状
 
-- 索引：**200,000 条**（`data/index.json`，30MB；Pages 分 40 片，每片 5000 条）
-- 有标题：186,494 条来自 `data/titles.json` 后台补全，合并后 17,078 条原始标题 → 12,895 道可浏览菜品
-- 同名合并：分组存 `data/variants.json`（多做法组）
-- 完整详情：8,000+ 条（`data/details.json`，随时间自动补全增长）
-- 图片：9,000+ 张（`static/images/recipes/`）
+- 索引：**200,000 条**（`data/index.json`，30MB，仅仓库内部使用）
+- 有标题：199,998 条（合并 `data/titles.json` 后的可浏览菜品）
+- 同名合并后：**135,176 道菜**，多做法分组在 `data/variants/`
+- 完整详情：11,183 条（`data/details.json`，随按需补全增长）
+- 图片：历史 1 万张留在仓库；**新增菜谱不再下载图片**，直接用源站 CDN（实测可热链）
+
+## 八、速度与体积（本轮优化）
+
+| 问题 | 原因 | 现在 |
+| :--- | :--- | :--- |
+| 分类加载慢 | 切分类要下全部 40 片索引（约 28MB + 40 次请求） | 预生成分类卡片分片，**只下 1~2 个文件**（约 0.6MB），实测 1 次请求 |
+| 首页慢 | 首屏依赖分片顺序 | `cats.json` 1KB 立即出分类，卡片首片约 0.6MB |
+| 食材反查慢 | 每次下 9.6MB `details.json` | 预生成 `ingredients.json`（600KB 倒排表） |
+| 详情页慢 | 同上 + 加载全部做法的详情 | 详情按 `id % 256` 分桶（单桶约 45KB），做法点到才加载 |
+| 补全要等 15 分钟 | 只靠 `*/15` 定时任务 | `[补全]` Issue 在同一个工作流里**立即抓取**，约 1 分钟 |
+| 补全后页面不刷新 | 要等 Pages 重建（最长 6 小时） | 详情/变体直读 `raw.githubusercontent.com`，提交即可见；页面自动轮询刷新 |
+| 仓库越来越大 | 每个新菜谱都把封面下载进仓库（已 280MB） | `enrich.py` / `scrape_recipes.py` 默认保留 CDN 地址（`--download-cover` 才下载） |
+
+**关于"数据源太大"**：不追求把三家全站搬进仓库，而是分层——仓库只存**轻量索引 + 标题 + 已点开的详情**；
+图片放源站 CDN；详情按需抓取。索引 20 万条已经覆盖三家公开菜谱的绝大部分，仓库体积保持可控。

@@ -361,7 +361,7 @@ def cmd_queue(args: str) -> str:
         os.path.join(QUEUE, f"{rid}.json"),
         {"id": int(rid), "requested_by": "issue", "created_at": now_iso()},
     )
-    return ok(f"已加入补全队列：菜谱 #{rid}，约 15 分钟内自动补全食材与步骤")
+    return ok(f"已加入补全队列：菜谱 #{rid}，Actions 正在抓取，约 1 分钟写回仓库（网页会自动刷新）")
 
 
 def dispatch(text: str, body: str = "", actor: str = "") -> str:
