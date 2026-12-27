@@ -119,6 +119,14 @@
     return null;
   }
 
+  // 预热：脚本一加载就并行取摘要、清单和首片卡片，与页面解析重叠，首屏更快
+  var WARM = (async function () {
+    jget("data/index/cats.json");
+    var m = await manifest();
+    if (m.all && m.all.length) jget(m.all[0][0]);
+    return m;
+  })();
+
   // ---------------- 卡片 ----------------
   function cardOf(a) {
     return {

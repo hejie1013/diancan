@@ -86,9 +86,8 @@
     }
 
     async function load(reset = false) {
-      if (reset) { page = 1; grid.innerHTML = ""; }
-      statusEl.textContent = "加载中…";
-      statusEl.style.display = "block";
+      if (reset) { page = 1; skeleton(8); }
+      statusEl.style.display = "none";
       try {
         const kw = document.getElementById("kw").value.trim();
         const ing = document.getElementById("ing").value.trim();
@@ -118,6 +117,14 @@
         statusEl.textContent = "加载失败：" + e.message;
         statusEl.style.display = "block";
       }
+    }
+
+    function skeleton(n) {
+      grid.innerHTML = Array.from({ length: n }).map(() => `
+        <div class="card sk">
+          <div class="thumb placeholder">🍽</div>
+          <div class="body"><h3>加载中…</h3><div class="src">正在取这一页数据</div></div>
+        </div>`).join("");
     }
 
     function cardOf(r) {

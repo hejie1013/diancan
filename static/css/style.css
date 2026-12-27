@@ -124,3 +124,7 @@ table.cart .thumb { width: 60px; height: 60px; object-fit: cover; border-radius:
 }
 .issue-notice .grow { flex: 1; min-width: 220px; color: #7a5b00; }
 .issue-notice a.btn { text-decoration: none; }
+
+/* 首屏骨架屏：真实数据到达前先占位，避免"白屏等待" */
+.card.sk { opacity: .55; }
+.card.sk .thumb { background: #f3ece2; display: flex; align-items: center; justify-content: center; }
