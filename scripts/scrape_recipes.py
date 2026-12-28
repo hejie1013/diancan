@@ -15,6 +15,7 @@
 用法：
     python scripts/scrape_recipes.py --source all --pages 1 --limit 40
     python scripts/scrape_recipes.py --source xiangha --pages 2 --limit 60
+    python scripts/scrape_recipes.py --source xiangha --list-only
     python scripts/scrape_recipes.py --merge-only
 """
 from __future__ import annotations
@@ -355,8 +356,12 @@ def _thread_session() -> Session:
     return local.sess
 
 
-def scrape_xiangha_bulk(pages: int, new_pages: int, limit: int, known: set[str], workers: int = 6) -> list[dict]:
-    """按分类批量抓取香哈菜谱（分类页 + 最新页 + 详情页），返回带 category 的条目。"""
+def scrape_xiangha_bulk(pages: int, new_pages: int, limit: int, known: set[str],
+                        workers: int = 6, list_only: bool = False) -> list[dict]:
+    """按分类批量抓取香哈菜谱（分类页 + 最新页 + 详情页），返回带 category 的条目。
+
+    list_only=True 时只扫列表页收集标题/封面/分类，不进入详情页；详情留给网页按需补全。
+    """
     sess = Session()
     jobs: list[tuple[str, str]] = []
     for slug, name in XIANGHA_CATEGORIES.items():
@@ -367,7 +372,7 @@ def scrape_xiangha_bulk(pages: int, new_pages: int, limit: int, known: set[str],
     for p in range(1, max(0, new_pages) + 1):
         jobs.append((f"https://www.xiangha.cn/caipu/new/{p}/", "最新菜谱"))
 
-    link_cat: dict[str, str] = {}
+    link_info: dict[str, dict] = {}
     for url, cat in jobs:
         html = sess.get(url, "xiangha", tries=1)
         if not html:
@@ -377,19 +382,52 @@ def scrape_xiangha_bulk(pages: int, new_pages: int, limit: int, known: set[str],
         for a in soup.find_all("a", href=True):
             full = urljoin("https://www.xiangha.cn/", a["href"])
             if re.search(r"/caipu/\d+\.html$", urlparse(full).path):
-                if full not in link_cat:
-                    link_cat[full] = cat
+                if full not in link_info:
+                    title = (a.get("title") or a.get_text(" ", strip=True) or "").strip()
+                    title = re.sub(r"(的做法|做法|_香哈网|_香哈)$", "", title).strip()
+                    if not title or len(title) > 60:
+                        continue
+                    img = None
+                    im = a.find("img")
+                    if im is not None:
+                        img = im.get("data-src") or im.get("src")
+                        if img:
+                            img = urljoin("https://www.xiangha.cn/", img)
+                    link_info[full] = {"cat": cat, "title": title, "img": img}
                     got += 1
-        log.info("[xiangha] %s 新增链接 %d（累计 %d）", cat, got, len(link_cat))
+        log.info("[xiangha] %s 新增链接 %d（累计 %d）", cat, got, len(link_info))
 
-    targets = [(u, c) for u, c in link_cat.items() if u not in known][:limit]
-    log.info("[xiangha] 待抓取 %d 条（已跳过 %d 条已入库）", len(targets), len(link_cat) - len([u for u, _ in targets]))
+    targets = [(u, info) for u, info in link_info.items() if u not in known][:limit]
+    log.info("[xiangha] 待处理 %d 条（已跳过 %d 条已入库）",
+             len(targets), len(link_info) - len(targets))
+
+    if list_only:
+        out: list[dict] = []
+        for url, info in targets:
+            m = re.search(r"/caipu/(\d+)\.html$", url)
+            rid = int(m.group(1)) if m else 0
+            title = info["title"] or f"菜谱 #{rid}"
+            cat = info["cat"] if info["cat"] != "最新菜谱" else guess_category(title, [])
+            out.append({
+                "id": rid,
+                "title": title,
+                "source": "xiangha",
+                "source_url": url,
+                "category": cat,
+                "ingredients": [],
+                "steps": [],
+                "description": None,
+                "image_path": info.get("img"),
+            })
+        log.info("[xiangha] list-only 完成，新增索引 %d 条（未抓详情）", len(out))
+        return out
 
     out: list[dict] = []
     lock = threading.Lock()
 
-    def work(pair: tuple[str, str]) -> dict | None:
-        url, cat = pair
+    def work(pair: tuple[str, dict]) -> dict | None:
+        url, info = pair
+        cat = info["cat"]
         s = _thread_session()
         html = s.get(url, "xiangha", referer="https://www.xiangha.cn/")
         if not html:
@@ -608,6 +646,8 @@ def main() -> int:
     p.add_argument("--new-pages", type=int, default=0, dest="new_pages", help="香哈最新菜谱翻页数")
     p.add_argument("--limit", type=int, default=40)
     p.add_argument("--merge-only", action="store_true")
+    p.add_argument("--list-only", action="store_true",
+                   help="只扫列表页补标题/封面/分类，不抓详情页（详情按需补全）")
     args = p.parse_args()
 
     if args.merge_only:
@@ -625,8 +665,12 @@ def main() -> int:
             continue
         try:
             if src == "xiangha":
-                got = scrape_xiangha_bulk(args.pages, args.new_pages, args.limit, known)
+                got = scrape_xiangha_bulk(args.pages, args.new_pages, args.limit, known,
+                                          list_only=args.list_only)
             else:
+                if args.list_only:
+                    log.info("[%s] list-only 模式跳过（仅香哈支持列表索引）", src)
+                    continue
                 got = scrape_source(sess, src, args.pages, args.limit, known)
             log.info("[%s] 本次成功 %d 条", src, len(got))
             all_new.extend(got)

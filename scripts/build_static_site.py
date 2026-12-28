@@ -427,6 +427,7 @@ def build_data(out: str, items: list[dict], details: dict) -> dict:
         look.setdefault(b, []).append([
             it["id"], it["title"], it.get("category") or "其他",
             clean_img(it.get("img")), it.get("g"), it.get("source") or "",
+            it.get("source_url") or "",
         ])
     for b, rows in look.items():
         rows.sort(key=lambda r: r[0])

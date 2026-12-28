@@ -1,0 +1,78 @@
+name: Import HowToCook
+
+on:
+  schedule:
+    # 每天检查一次 GitHub 开源菜谱库的 tree SHA；上游没变化时零下载
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "本次最多处理几道菜（0 = 全部）"
+        required: false
+        default: "0"
+      force:
+        description: "强制重导（true / false）"
+        required: false
+        default: "false"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/import_howtocook.py"
+      - ".github/workflows/import_howtocook.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: import-howtocook
+  cancel-in-progress: false
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 只跳过 260MB 历史图片；新增的 HowToCook 封面用 git add --sparse 提交
+          sparse-checkout: |
+            /*
+            !/static/images/recipes/
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Pillow
+        run: pip install --quiet Pillow
+
+      - name: Import changed recipes
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set +e
+          FORCE=""
+          if [ "${{ github.event.inputs.force || 'false' }}" = "true" ]; then FORCE="--force"; fi
+          python scripts/import_howtocook.py \
+            --limit "${{ github.event.inputs.limit || '0' }}" $FORCE
+          code=$?
+          echo "import_exit=$code"
+          if [ "$code" = "2" ]; then exit 0; fi
+          exit $code
+
+      - name: Commit imported data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add data/extra data/details data/howtocook_state.json 2>/dev/null || true
+          git add --sparse static/images/recipes 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "没有新的开源菜谱"
+          else
+            git commit -m "chore(howtocook): 同步开源菜谱 $(date -u +%Y-%m-%d)"
+            git fetch origin main || true
+            git merge -X ours origin/main -m "merge: 同步远端" || true
+            git push || echo "推送失败，下次继续"
+          fi

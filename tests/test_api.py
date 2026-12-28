@@ -152,6 +152,45 @@ def test_live_sync_feeds_build_data(tmp_path, monkeypatch):
     assert item1["title"] == "覆盖旧菜" and item1["category"] == "素菜"
 
 
+def test_howtocook_markdown_parser():
+    """开源菜谱库 HowToCook 的 Markdown 能解析成 ingredients / steps。"""
+    from scripts.import_howtocook import parse_markdown, recipe_id
+
+    md = """# 番茄炒蛋的做法
+
+番茄炒蛋是一道家常菜。
+
+预估烹饪难度：★
+
+## 必备原料和工具
+
+* 番茄
+* 鸡蛋
+* 炒锅
+
+## 计算
+
+* 番茄 2 个
+* 鸡蛋 3 个
+
+## 操作
+
+1. 番茄切块。
+2. ![步骤图](./step.jpg)
+3. 鸡蛋打散后炒熟，再放入番茄翻炒。
+
+## 附加内容
+
+按个人口味加盐。
+"""
+    parsed = parse_markdown(md)
+    assert parsed["title"] == "番茄炒蛋"
+    assert parsed["ingredients"] == ["番茄 2 个", "鸡蛋 3 个"]
+    assert parsed["steps"] == ["番茄切块。", "鸡蛋打散后炒熟，再放入番茄翻炒。"]
+    assert parsed["description"] == "番茄炒蛋是一道家常菜。"
+    assert recipe_id("dishes/vegetable_dish/番茄炒蛋.md") >= 700000000
+
+
 def test_cleanup():
     for p in CREATED:
         if os.path.exists(p):
