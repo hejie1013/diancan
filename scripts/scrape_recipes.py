@@ -2,14 +2,15 @@
 """三站菜谱采集：下厨房 / 豆果美食 / 香哈。
 
 产出：
-    data/recipes.json                  合并去重后的全部菜谱（前端直接读取）
-    static/images/recipes/<sha1>.<ext>  菜谱封面图（数据库只存文件名）
+    data/extra/batch-YYYY-MM-DD.json  新增/更新的轻量索引（构建时叠加到 index.json）
+    data/details/<id>.json            抓到的完整食材与步骤
+    static/images/recipes/<sha1>.<ext>  可选：下载的封面图（默认不下载，保留源站 URL）
 
 说明：
     - 香哈使用 www.xiangha.cn（www.xiangha.com 对非浏览器 UA 返回 403）。
     - 下厨房/豆果在部分网络环境会被风控拦截，脚本会自动重试并跳过失败项，
       不影响其它来源；也可通过环境变量提供 Cookie / 代理提高成功率。
-    - 只下载封面图（详情页展示用），避免仓库体积膨胀。
+    - 默认保留源站图片 URL，避免仓库体积膨胀。
 
 用法：
     python scripts/scrape_recipes.py --source all --pages 1 --limit 40
@@ -42,6 +43,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("scraper")
 
 DATA_FILE = os.path.join(ROOT, "data", "recipes.json")
+INDEX_FILE = os.path.join(ROOT, "data", "index.json")
+EXTRA_DIR = os.path.join(ROOT, "data", "extra")
+DETAILS_DIR = os.path.join(ROOT, "data", "details")
 IMAGE_DIR = os.path.join(ROOT, "static", "images", "recipes")
 
 UA_POOL = [
@@ -485,6 +489,118 @@ def save(items: list[dict]) -> None:
     log.info("已写入 %s，共 %d 条菜谱", DATA_FILE, len(items))
 
 
+def _load_json(path: str, default):
+    if not os.path.exists(path):
+        return default
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def load_known_urls() -> set[str]:
+    """已存在于 index.json / data/extra / recipes.json 的来源 URL，避免重复抓取。"""
+    urls: set[str] = set()
+    for x in load_existing():
+        if x.get("source_url"):
+            urls.add(x["source_url"])
+    for x in _load_json(INDEX_FILE, []):
+        if isinstance(x, dict) and x.get("source_url"):
+            urls.add(x["source_url"])
+    if os.path.isdir(EXTRA_DIR):
+        for fn in sorted(os.listdir(EXTRA_DIR)):
+            if fn.endswith(".json"):
+                for x in _load_json(os.path.join(EXTRA_DIR, fn), []):
+                    if isinstance(x, dict) and x.get("source_url"):
+                        urls.add(x["source_url"])
+    return urls
+
+
+def sync_live(new_items: list[dict]) -> dict:
+    """把新抓取到的完整菜谱接入站点实际使用的数据：
+
+    - data/extra/batch-YYYY-MM-DD.json  轻量索引（构建时叠加到 index.json 上）
+    - data/details/<id>.json            食材/步骤（抓详情页时已拿到，直接写入）
+
+    这样每日采集不再只写 data/recipes.json（站点已不再读取它），
+    且每次只新增一个小分片 + 若干详情文件，不会重写 30MB 的 index.json。
+    """
+    index_items = _load_json(INDEX_FILE, [])
+    by_id = {str(x.get("id")): x for x in index_items if isinstance(x, dict) and x.get("id") is not None}
+    by_url = {x.get("source_url"): x for x in index_items if isinstance(x, dict) and x.get("source_url")}
+    max_id = max((int(x.get("id")) for x in index_items
+                  if isinstance(x, dict) and str(x.get("id", "")).isdigit()), default=0)
+
+    if os.path.isdir(EXTRA_DIR):
+        for fn in sorted(os.listdir(EXTRA_DIR)):
+            if not fn.endswith(".json"):
+                continue
+            for x in _load_json(os.path.join(EXTRA_DIR, fn), []):
+                if not isinstance(x, dict) or x.get("id") is None:
+                    continue
+                by_id[str(x["id"])] = x
+                if x.get("source_url"):
+                    by_url[x["source_url"]] = x
+                if str(x["id"]).isdigit():
+                    max_id = max(max_id, int(x["id"]))
+
+    updated: list[dict] = []
+    added = 0
+    for item in new_items:
+        src = item.get("source", "xiangha")
+        url = item.get("source_url")
+        existing = by_url.get(url) if url else None
+        if existing is None:
+            rid = None
+            m = re.search(r"/caipu/(\d+)\.html", url or "")
+            if src == "xiangha" and m and m.group(1) not in by_id:
+                rid = int(m.group(1))
+            if rid is None:
+                max_id += 1
+                rid = max_id
+            else:
+                max_id = max(max_id, rid)
+            added += 1
+        else:
+            rid = existing["id"]
+        img = item.get("image_path")
+        entry = {
+            "id": rid,
+            "title": item.get("title") or f"菜谱 #{rid}",
+            "category": item.get("category") or "其他",
+            "source": src,
+            "source_url": url,
+            "img": img,
+        }
+        updated.append(entry)
+        by_id[str(rid)] = entry
+        if url:
+            by_url[url] = entry
+        detail = {
+            "ingredients": item.get("ingredients") or [],
+            "steps": item.get("steps") or [],
+            "description": item.get("description"),
+            "title": entry["title"],
+            "img": img,
+            "category": entry["category"],
+        }
+        if detail["ingredients"] and detail["steps"]:
+            os.makedirs(DETAILS_DIR, exist_ok=True)
+            with open(os.path.join(DETAILS_DIR, f"{rid}.json"), "w", encoding="utf-8") as f:
+                json.dump(detail, f, ensure_ascii=False, separators=(",", ":"))
+
+    if updated:
+        os.makedirs(EXTRA_DIR, exist_ok=True)
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        path = os.path.join(EXTRA_DIR, f"batch-{day}.json")
+        batch = {str(x["id"]): x for x in _load_json(path, []) if isinstance(x, dict) and x.get("id") is not None}
+        for x in updated:
+            batch[str(x["id"])] = x
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(sorted(batch.values(), key=lambda x: int(x["id"])), f, ensure_ascii=False, separators=(",", ":"))
+    return {"updated": len(updated), "added": added}
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="三站菜谱采集")
     p.add_argument("--source", default="all")
@@ -494,14 +610,14 @@ def main() -> int:
     p.add_argument("--merge-only", action="store_true")
     args = p.parse_args()
 
-    existing = load_existing()
     if args.merge_only:
+        existing = load_existing()
         save(merge(existing, []))
         return 0
 
     targets = list(SOURCES) if args.source == "all" else [args.source]
     sess = Session()
-    known = {x.get("source_url") for x in existing if x.get("source_url")}
+    known = load_known_urls()
     all_new: list[dict] = []
     for src in targets:
         if src not in SOURCES:
@@ -517,18 +633,14 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001
             log.error("[%s] 抓取异常: %s", src, exc)
 
-    if not all_new and existing:
-        log.warning("本次未抓到新数据，保留现有 %d 条，不覆盖", len(existing))
-        save(merge(existing, []))
-        return 0
+    if not all_new:
+        log.warning("本次未抓到新数据，不修改仓库数据")
+        return 2
 
-    merged = merge(existing, all_new)
-    save(merged)
-    dist: dict[str, int] = {}
-    for it in merged:
-        dist[it.get("source", "?")] = dist.get(it.get("source", "?"), 0) + 1
-    log.info("库存分布: %s", dist)
-    return 0 if all_new else 2
+    stats = sync_live(all_new)
+    log.info("已写入增量索引 + 详情：本次 %d 条（新增 %d 条）→ data/extra + data/details",
+             stats["updated"], stats["added"])
+    return 0
 
 
 if __name__ == "__main__":
