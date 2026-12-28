@@ -2,9 +2,14 @@ name: Bulk Enrich Missing Details
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/bulk_enrich.py"
+      - ".github/workflows/bulk_enrich.yml"
   schedule:
-    # 每小时自动续跑；香哈 503 时脚本会在 300 条后自动提前退出，避免持续请求
-    - cron: "0 * * * *"
+    # 每 30 分钟自动续跑；香哈 503 时脚本会在 300 条后自动提前退出
+    - cron: "*/30 * * * *"
 
 permissions:
   contents: write
@@ -17,11 +22,11 @@ concurrency:
 jobs:
   bulk:
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,6 +53,6 @@ jobs:
         run: |
           python scripts/bulk_enrich.py \
             --shard-index ${{ matrix.shard }} \
-            --shard-count 16 \
-            --workers 6 \
-            --commit-every 4000
+            --shard-count 8 \
+            --workers 8 \
+            --commit-every 3000
