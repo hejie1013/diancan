@@ -78,18 +78,27 @@
   function jget(path, opt) {
     opt = opt || {};
     var rev = opt.rev || CFG.branch;
-    var key = (opt.raw ? "raw:" : "pg:") + rev + ":" + path;
+    var key = (opt.raw ? "raw:" : "pg:") + (opt.bust ? "bust:" : "") + rev + ":" + path;
     if (!opt.fresh && CACHE[key]) return CACHE[key];
     var url = opt.raw
       ? "https://raw.githubusercontent.com/" + CFG.owner + "/" + CFG.repo + "/" + rev + "/" + path
       : path;
+    if (opt.bust) url += (url.indexOf("?") >= 0 ? "&" : "?") + "t=" + Date.now();
     var p = (async function () {
+      var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, opt.timeout || 6000) : null;
       try {
-        var r = await realFetch(url, { cache: opt.raw ? "no-store" : "no-cache" });
-        if (!r.ok) return null;
+        var r = await realFetch(url, {
+          cache: opt.raw ? "no-store" : "no-cache",
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (!r.ok) throw new Error("HTTP " + r.status);
         return await r.json();
       } catch (e) {
+        if (!opt.fresh) delete CACHE[key];
         return null;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     })();
     if (!opt.fresh) CACHE[key] = p;
@@ -101,16 +110,20 @@
   var SHA = null, SHA_AT = 0;
   async function latestSha() {
     var now = Date.now();
-    if (SHA && now - SHA_AT < 30000) return SHA;
+    if (SHA && now - SHA_AT < 60000) return SHA;
+    var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 4000) : null;
     try {
       var r = await realFetch("https://api.github.com/repos/" + CFG.owner + "/" + CFG.repo + "/commits/main", {
         cache: "no-store",
         headers: { Accept: "application/vnd.github+json" },
+        signal: ctrl ? ctrl.signal : undefined,
       });
       if (!r.ok) return SHA;
       var j = await r.json();
       if (j && j.sha) { SHA = j.sha; SHA_AT = now; }
     } catch (e) { /* 超出限额时退回 main */ }
+    finally { if (timer) clearTimeout(timer); }
     return SHA;
   }
 
@@ -146,7 +159,6 @@
 
   // 预热：脚本一加载就并行取摘要、清单和首片卡片，与页面解析重叠，首屏更快
   var WARM = (async function () {
-    jget("data/index/cats.json");
     var m = await manifest();
     if (m.all && m.all.length) jget(m.all[0][0]);
     return m;
@@ -221,15 +233,24 @@
   // ---------------- 详情（每条一个文件，raw 直读，写完即可见） ----------------
   async function detailOf(id, fresh) {
     var path = "data/details/" + Number(id) + ".json";
-    // 刚请求过补全：直接用最新提交 SHA 取权威版本，绕开 raw 的约 5 分钟缓存
+    // 刚请求过补全：raw(最新提交) 与 Pages 兜底并行，谁先有结果用谁
     if (fresh) {
-      var sha = await latestSha();
-      if (sha) {
-        var fp = await jget(path, { raw: true, fresh: true, rev: sha });
-        if (fp) return fp;
-      }
+      var pagesP = jget(path, { fresh: true, bust: true, timeout: 6000 });
+      var rawP = (async function () {
+        var sha = await latestSha();
+        if (sha) {
+          var fp = await jget(path, { raw: true, fresh: true, rev: sha, timeout: 6000 });
+          if (fp) return fp;
+        }
+        return await jget(path, { raw: true, fresh: true, bust: true, timeout: 6000 });
+      })();
+      var both = await Promise.all([rawP, pagesP]);
+      return both[0] || both[1] || null;
     }
-    return await jget(path, { raw: true });
+    // 平时优先读本站 Pages（同源 CDN，国内可用），没有再回退 raw
+    var local = await jget(path, { timeout: 6000 });
+    if (local) return local;
+    return await jget(path, { raw: true, timeout: 6000 });
   }
 
   async function variantGroup(gid) {
@@ -282,8 +303,9 @@
     if (DB && !force) return DB;
     if (!DB_PROMISE || force) {
       DB_PROMISE = (async function () {
-        var d = await jget("data/store/db.json", { raw: true, fresh: true });
-        if (!d) d = await jget("data/store/db.json", { fresh: true });
+        // 优先同源 Pages（随数据工作流自动重建），raw 仅作兜底
+        var d = await jget("data/store/db.json", { fresh: true, bust: true, timeout: 6000 });
+        if (!d) d = await jget("data/store/db.json", { raw: true, fresh: true, timeout: 6000 });
         if (!d) d = { users: {}, orders: {}, combos: {} };
         if (!d.users) d.users = {};
         if (!d.orders) d.orders = {};
