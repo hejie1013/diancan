@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """批量补全香哈索引里还没有详情的菜谱。
 
-与网页按需补全共用 data/details/<id>.json 格式和解析器；按分片并发抓取，
+与网页按需补全共用 data/details/<id>.json 格式和解析器；按分片串行/并发抓取，
 每补全一批就提交并推送一次，适合在 GitHub Actions 里分片跑完所有缺失项。
 
 用法：
     python scripts/bulk_enrich.py --limit 5              # 本地抽样
-    python scripts/bulk_enrich.py --shard-index 0 --shard-count 4 --workers 8
+    python scripts/bulk_enrich.py --shard-index 0 --shard-count 4 --workers 1 --delay 1.0
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import argparse
 import json
 import logging
 import os
+import random
 import subprocess
 import sys
 import threading
@@ -35,6 +36,7 @@ DETAILS_DIR = os.path.join(ROOT, "data", "details")
 
 local = threading.local()
 abort_event = threading.Event()
+REQUEST_DELAY = 1.0
 
 
 def _session() -> Session:
@@ -131,8 +133,10 @@ def fetch_one(item: tuple[int, str, dict]) -> tuple[int, dict | None, str | None
     rid, url, entry = item
     if abort_event.is_set():
         return rid, None, "aborted"
+    # 每请求错峰，降低香哈风控触发概率
+    time.sleep(random.uniform(REQUEST_DELAY * 0.5, REQUEST_DELAY * 1.5))
     try:
-        html = _session().get(url, "xiangha", referer="https://www.xiangha.cn/", tries=2, timeout=20)
+        html = _session().get(url, "xiangha", referer="https://www.xiangha.cn/", tries=1, timeout=15)
         if not html:
             return rid, None, "fetch failed"
         parsed = parse_html(html, url)
@@ -158,11 +162,14 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--shard-index", type=int, default=0)
     ap.add_argument("--shard-count", type=int, default=1)
-    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--limit", type=int, default=0, help="本次最多处理几条（0=全部）")
     ap.add_argument("--commit-every", type=int, default=1500)
     ap.add_argument("--no-commit", action="store_true", help="本地抽样测试：只写文件不提交")
+    ap.add_argument("--delay", type=float, default=1.0, help="每个请求前的平均间隔秒数")
     args = ap.parse_args()
+    global REQUEST_DELAY
+    REQUEST_DELAY = max(0.0, args.delay)
     if args.shard_count < 1 or not (0 <= args.shard_index < args.shard_count):
         log.error("shard 参数非法")
         return 2

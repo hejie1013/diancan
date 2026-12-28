@@ -15,9 +15,9 @@ permissions:
   contents: write
 
 concurrency:
-  # 独立并发组，避免被 enrich / auto_enrich 的排队取消
+  # 独立并发组；新提交/重跑时取消旧的长任务
   group: bulk-enrich
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   bulk:
@@ -54,5 +54,6 @@ jobs:
           python scripts/bulk_enrich.py \
             --shard-index ${{ matrix.shard }} \
             --shard-count 8 \
-            --workers 8 \
-            --commit-every 3000
+            --workers 1 \
+            --delay 1.0 \
+            --commit-every 400
