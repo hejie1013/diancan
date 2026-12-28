@@ -8,16 +8,16 @@ on:
       - "scripts/bulk_enrich.py"
       - ".github/workflows/bulk_enrich.yml"
   schedule:
-    # 每 30 分钟自动续跑；香哈 503 时限流保护会提前退出
-    - cron: "*/30 * * * *"
+    # 每 2 小时自动续跑；单次最长 90 分钟，避免定时任务打断正在运行的补全
+    - cron: "0 */2 * * *"
 
 permissions:
   contents: write
 
 concurrency:
-  # 独立并发组；新提交/重跑时取消旧的长任务
   group: bulk-enrich
-  cancel-in-progress: true
+  # 不自动取消正在运行的任务；补全会分批提交，下次从剩余项继续
+  cancel-in-progress: false
 
 jobs:
   bulk:
