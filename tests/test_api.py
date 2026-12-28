@@ -252,7 +252,7 @@ def test_build_site():
 
         assert os.path.exists(os.path.join(out, "data", "index", "search.json"))
         assert os.path.exists(os.path.join(out, "data", "index", "ingredients.json"))
-        assert os.path.exists(os.path.join(out, "variants"))
+        assert os.path.exists(os.path.join(out, "data", "variants"))
 
         db = json.load(open(os.path.join(out, "data", "store", "db.json"), encoding="utf-8"))
         assert "liziwei626" in db["users"]
