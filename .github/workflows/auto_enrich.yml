@@ -28,6 +28,12 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 高频任务只拉取数据/脚本，跳过 260MB 历史图片
+          sparse-checkout: |
+            /*
+            !/static/images/recipes/
+          sparse-checkout-cone-mode: false
 
       - uses: actions/setup-python@v5
         with:
@@ -49,7 +55,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/details data/titles data/details_state.json static/images/recipes
+          git add data/details data/titles data/details_state.json
+          git add static/images/recipes 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "没有需要提交的内容"
           else

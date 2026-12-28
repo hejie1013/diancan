@@ -3,6 +3,18 @@ name: Deploy GitHub Pages
 on:
   push:
     branches: [main]
+  # 数据工作流由 Actions 自动提交（GITHUB_TOKEN 提交不会触发 push），
+  # 用 workflow_run 在每次数据写入完成后立即重建 Pages，避免最长 6 小时才更新。
+  workflow_run:
+    workflows:
+      - "Scrape Recipes"
+      - "Auto Enrich"
+      - "Enrich Details (On Demand)"
+      - "Backfill Titles"
+      - "Issue Backend"
+      - "Notify New Orders"
+    types: [completed]
+    branches: [main]
   schedule:
     # Actions 自动提交的数据（爬虫/补全/Issue 后端）不会触发 push 事件，用定时重建兜底
     - cron: "0 */6 * * *"
@@ -19,6 +31,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

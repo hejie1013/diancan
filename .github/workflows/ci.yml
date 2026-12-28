@@ -11,6 +11,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 历史图片约 260MB，测试用 --skip-images，无需拉取
+          sparse-checkout: |
+            /*
+            !/static/images/recipes/
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

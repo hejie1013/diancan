@@ -24,6 +24,11 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/static/images/recipes/
+          sparse-checkout-cone-mode: false
 
       - uses: actions/setup-python@v5
         with:
@@ -46,7 +51,7 @@ jobs:
           TITLE: ${{ github.event.issue.title }}
         run: |
           set +e
-          ID=$(python -c "import os,re; m=re.search(r'(\d+)', os.environ.get('TITLE','')); print(m.group(1) if m else '')")
+          ID=$(python -c "import os,re; m=re.search(r'(\\d+)', os.environ.get('TITLE','')); print(m.group(1) if m else '')")
           if [ -z "$ID" ]; then echo "未解析到菜谱 ID"; exit 0; fi
           echo "立即补全菜谱 #$ID"
           pip install --quiet requests beautifulsoup4 lxml recipe-scrapers
@@ -59,7 +64,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add data/store data/queue data/details data/titles \
-                  data/details_state.json data/raw static/images/recipes 2>/dev/null || true
+                  data/details_state.json data/raw 2>/dev/null || true
+          git add static/images/recipes 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "无数据变更"
           else
