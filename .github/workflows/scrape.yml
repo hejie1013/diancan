@@ -75,25 +75,29 @@ jobs:
       - name: Show inventory
         run: |
           python - <<'PY'
-          import json, os, collections
-          p = "data/recipes.json"
-          if not os.path.exists(p):
-              print("没有 data/recipes.json"); raise SystemExit
-          data = json.load(open(p, encoding="utf-8"))
-          c = collections.Counter(x.get("source", "?") for x in data)
-          imgs = sum(1 for x in data if x.get("image_path"))
-          print(f"总计 {len(data)} 条，含图 {imgs} 条，分布 {dict(c)}")
+          import json, os, glob, collections
+          base = json.load(open("data/index.json", encoding="utf-8")) if os.path.exists("data/index.json") else []
+          extra = []
+          for p in sorted(glob.glob("data/extra/*.json")):
+              try:
+                  extra.extend(x for x in json.load(open(p, encoding="utf-8")) if isinstance(x, dict))
+              except Exception:
+                  pass
+          c = collections.Counter(x.get("source", "?") for x in extra)
+          details = len(glob.glob("data/details/*.json"))
+          print(f"基础索引 {len(base)} 条，今日/近期增量 {len(extra)} 条 {dict(c)}，详情文件 {details} 个")
           PY
 
       - name: Commit recipes & images
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/recipes.json static/images/recipes
+          git add data/extra data/details 2>/dev/null || true
+          git add data/recipes.json static/images/recipes 2>/dev/null || true
           if git diff --cached --quiet; then
-            echo "没有新增菜谱或图片"
+            echo "没有新增菜谱或详情"
           else
-            git commit -m "chore(data): 采集菜谱 $(date -u +%Y-%m-%d)"
+            git commit -m "chore(data): 采集菜谱/详情 $(date -u +%Y-%m-%d)"
             git fetch origin main || true
             # 以本地数据为准合并远端（本地是超集），避免并发 push 冲突
             git merge -X ours origin/main -m "merge: 同步远端数据" || true

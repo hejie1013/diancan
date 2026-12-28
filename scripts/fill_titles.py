@@ -126,11 +126,16 @@ def main() -> int:
         except Exception:  # noqa: BLE001
             state = {}
     start = args.start or int(state.get("next_page") or 1)
-    todo = {
+    todo_all = {
         k for k, v in by_id.items()
         if (not v.get("title") or v["title"].startswith("菜谱 #")) and str(k) not in titles
     }
+    skipped = {int(x) for x in (state.get("skipped_ids") or []) if str(x).isdigit()}
+    todo = todo_all - skipped
     log.info("索引 %d 条，待补标题 %d 条，从第 %d 页开始", len(items), len(todo), start)
+    if not todo:
+        log.info("没有待补标题，跳过抓取（避免每 4 小时空跑 1500 页）")
+        return 0
 
     local = threading.local()
 
@@ -146,18 +151,25 @@ def main() -> int:
     def persist(next_page: int):
         save_titles(titles)
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
+        new_state = {
+            "next_page": next_page,
+            "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        if skipped:
+            new_state["skipped_ids"] = sorted(skipped)
         json.dump(
-            {"next_page": next_page, "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
-            open(STATE, "w", encoding="utf-8"),
+            new_state, open(STATE, "w", encoding="utf-8"),
         )
 
     done_pages = 0
     filled = 0
+    ok_pages = 0
     pages = range(start, start + args.pages)
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
         for page, html in ex.map(fetch, pages):
             done_pages += 1
             if html:
+                ok_pages += 1
                 for it in extract(html):
                     if it["id"] not in todo:
                         continue
@@ -173,6 +185,10 @@ def main() -> int:
                 log.info("进度 %d 页（下一页 %d），已补 %d 条，剩余 %d",
                          done_pages, start + done_pages, filled, len(todo))
 
+    # 整轮都翻不到任何剩余标题（通常是老菜谱已下架/不在最新分页），记为跳过，避免每次定时任务空翻 1500 页
+    if filled == 0 and ok_pages > 0 and todo:
+        skipped.update(todo)
+        log.warning("本轮 %d 页均未命中，跳过剩余 %d 个无法补全的标题", ok_pages, len(todo))
     persist(start + done_pages)
     log.info("完成：处理 %d 页，补全 %d 条，剩余 %d；下次从第 %d 页继续",
              done_pages, filled, len(todo), start + done_pages)

@@ -4,7 +4,7 @@
 产物（site/ 只是部署产物，不提交仓库）：
     data/index/cats.json                 分类摘要（约 1KB，首屏立即渲染）
     data/index/manifest.json             分片清单（每片带条数，前端可精确定位页）
-    data/index/cards/all-NNN.json        全部菜品卡片（每组一张，5000/片）
+    data/index/cards/all-NNN.json        全部菜品卡片（每组一张，1000/片）
     data/index/cards/cat-<key>-NNN.json  单分类卡片（切分类只下这一个分类）
     data/index/cards/missing-NNN.json    待补全卡片
     data/index/lookup/lookup-NNN.json    id -> 卡片（id//1000 分桶）
@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import sys
+from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATIC = os.path.join(ROOT, "static")
@@ -154,6 +155,60 @@ def load_titles() -> dict:
     return out
 
 
+def load_extra() -> list[dict]:
+    """读取增量采集数据 data/extra/*.json（scrape/import 写入，优先于 index.json）。"""
+    out: list[dict] = []
+    folder = os.path.join(DATA, "extra")
+    if not os.path.isdir(folder):
+        return out
+    for fn in sorted(os.listdir(folder)):
+        if not fn.endswith(".json"):
+            continue
+        try:
+            data = json.load(open(os.path.join(folder, fn), encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        if isinstance(data, list):
+            out.extend(x for x in data if isinstance(x, dict) and x.get("id") is not None)
+    return out
+
+
+def dedupe_items(items: list[dict], details: dict) -> list[dict]:
+    """同一 source_url 的重复条目只保留一条（优先保留已有详情/本地封面的一条）。"""
+    by_url: dict[str, dict] = {}
+    selected: list[dict] = []
+
+    def score(x: dict) -> tuple:
+        img = str(x.get("img") or "")
+        return (
+            1 if str(x.get("id")) in details else 0,
+            1 if img and not img.startswith("http") else 0,
+            1 if img else 0,
+            -int(x.get("id") or 0),
+        )
+
+    for it in items:
+        url = str(it.get("source_url") or "").strip()
+        key = url or f"id:{it.get('id')}"
+        prev = by_url.get(key)
+        if prev is None:
+            by_url[key] = it
+            selected.append(it)
+        else:
+            if score(it) > score(prev):
+                winner, loser = it, prev
+                selected[selected.index(prev)] = it
+            else:
+                winner, loser = prev, it
+            for field in ("title", "category", "img", "source", "source_url"):
+                if not winner.get(field) and loser.get(field):
+                    winner[field] = loser[field]
+            if winner.get("category") in (None, "", "其他") and loser.get("category") not in (None, "", "其他"):
+                winner["category"] = loser["category"]
+            by_url[key] = winner
+    return selected
+
+
 def load_details() -> dict:
     """读取 data/details/（每条一个文件；兼容旧版分桶/单文件并自动迁移）。"""
     out: dict = {}
@@ -206,6 +261,20 @@ def load_data() -> tuple[list[dict], dict]:
         titles = load_titles()
         if isinstance(items, list) and items:
             print(f"使用 index.json：{len(items)} 条（详情 {len(details)} 条，标题 {len(titles)} 条）")
+            extra = load_extra()
+            if extra:
+                by_id = {str(it["id"]): it for it in items}
+                added = 0
+                for e in extra:
+                    cur = by_id.get(str(e["id"]))
+                    if cur is None:
+                        item = dict(e)
+                        items.append(item)
+                        by_id[str(item["id"])] = item
+                        added += 1
+                    else:
+                        cur.update({k: v for k, v in e.items() if v is not None})
+                print(f"合并增量 data/extra：{len(extra)} 条（新增 {added} 条）")
             merged = 0
             for it in items:
                 t = titles.get(str(it["id"]))
@@ -230,6 +299,10 @@ def load_data() -> tuple[list[dict], dict]:
                     it["category"] = d["category"]
             if merged:
                 print(f"合并标题/详情：补标题 {merged} 条")
+            before = len(items)
+            items = dedupe_items(items, details)
+            if len(items) != before:
+                print(f"按 source_url 去重：{before - len(items)} 条")
             return items, details
 
     if os.path.exists(RECIPES_JSON):
@@ -288,7 +361,10 @@ def write_card_shards(out: str, prefix: str, rows: list[list]) -> list[list]:
 
 def copy_store_defaults(out: str) -> None:
     """把仓库里已有的用户/订单/搭配数据一并带上，并生成聚合 db.json。"""
-    db: dict = {"users": {}, "orders": {}, "combos": {}}
+    db: dict = {
+        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "users": {}, "orders": {}, "combos": {},
+    }
     for sub, key in (("users", "users"), ("orders", "orders"), ("combos", "combos")):
         src = os.path.join(DATA, "store", sub)
         if not os.path.isdir(src):
@@ -360,7 +436,7 @@ def build_data(out: str, items: list[dict], details: dict) -> dict:
     search = sorted(([c[0], c[1]] for c in cards), key=lambda x: x[0])
     dump_json(os.path.join(out, "data/index/search.json"), search)
 
-    # 详情不再进 Pages：浏览器按 id 直读仓库 data/details/<id>.json（raw，写完即可见）
+    # 详情文件由 main() 复制到 Pages，作为 raw 不可达/缓慢时的同源兜底
 
     # 同名多做法分组
     variant_parts: dict[str, dict] = {}
@@ -519,13 +595,35 @@ def main() -> int:
     os.makedirs(dst_img, exist_ok=True)
     n_img = 0
     if not args.skip_images and os.path.exists(src_img):
+        ref_imgs = {
+            os.path.basename(str(it.get("img")))
+            for it in items
+            if it.get("img") and not str(it.get("img")).startswith("http")
+        }
+        skipped = 0
         for name in os.listdir(src_img):
             if name.startswith("."):
                 continue
+            if ref_imgs and name not in ref_imgs:
+                skipped += 1
+                continue
             shutil.copyfile(os.path.join(src_img, name), os.path.join(dst_img, name))
             n_img += 1
+        if skipped:
+            print(f"  跳过未被引用的图片 {skipped} 个")
 
     copy_store_defaults(out)
+
+    # 详情也放进 Pages，作为 raw.githubusercontent.com 不可达/缓慢时的同源兜底
+    src_details = os.path.join(DATA, "details")
+    dst_details = os.path.join(out, "data", "details")
+    n_detail = 0
+    if os.path.isdir(src_details):
+        os.makedirs(dst_details, exist_ok=True)
+        for name in os.listdir(src_details):
+            if name.endswith(".json"):
+                shutil.copyfile(os.path.join(src_details, name), os.path.join(dst_details, name))
+                n_detail += 1
 
     with open(os.path.join(out, ".nojekyll"), "w") as f:
         f.write("")
@@ -534,6 +632,7 @@ def main() -> int:
     print(f"  菜谱 {stats['items']} 条 {stats['by_src']}；合并 {stats['groups']} 道，"
           f"待补全 {stats['missing']} 道，详情 {stats['details']} 条")
     print(f"  搜索表 {stats['search']} 条，食材 {stats['ingredients']} 种，图片 {n_img} 个，页面 {len(PAGES)} 个")
+    print(f"  Pages 内置详情 {n_detail} 条")
     return 0
 
 

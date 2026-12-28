@@ -28,6 +28,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/static/images/recipes/
+          sparse-checkout-cone-mode: false
 
       - uses: actions/setup-python@v5
         with:
@@ -52,7 +57,9 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/index.json data/raw data/queue data/recipes.json data/details data/titles data/details_state.json static/images/recipes 2>/dev/null || true
+          git add data/raw data/queue data/details data/titles data/details_state.json 2>/dev/null || true
+          git add data/index.json data/recipes.json 2>/dev/null || true
+          git add static/images/recipes 2>/dev/null || true
           if git diff --cached --quiet; then
             echo "没有需要提交的变更"
           else

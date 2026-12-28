@@ -58,6 +58,8 @@
         missing.onclick = () => {
           activeCat = "";
           detailFilter = "missing";
+          document.getElementById("kw").value = "";
+          document.getElementById("ing").value = "";
           setActive(missing);
           load(true);
         };
@@ -81,6 +83,7 @@
       activeCat = name;
       detailFilter = "";
       setActive(btn);
+      document.getElementById("kw").value = "";
       document.getElementById("ing").value = "";
       load(true);
     }
