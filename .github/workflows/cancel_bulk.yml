@@ -1,0 +1,17 @@
+name: Cancel Bulk
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/cancel_bulk.yml"
+
+concurrency:
+  group: enrich-details
+  cancel-in-progress: true
+
+jobs:
+  stop:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "cancel any running bulk enrich"
