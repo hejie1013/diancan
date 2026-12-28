@@ -2,26 +2,30 @@ name: Scrape Recipes
 
 on:
   schedule:
-    # 每天 03:00 UTC（北京时间 11:00）
-    - cron: "0 3 * * *"
+    # 每周日 03:00 UTC 轻量扫描一次；默认只扫列表页补索引，详情由用户按需触发
+    - cron: "0 3 * * 0"
   workflow_dispatch:
     inputs:
       source:
         description: "来源: all / xiachufang / douguo / xiangha"
         required: false
-        default: "all"
+        default: "xiangha"
       pages:
         description: "每站列表页数"
         required: false
-        default: "2"
+        default: "1"
       limit:
-        description: "每站最多入库条数"
+        description: "最多处理条数"
         required: false
         default: "900"
       new_pages:
         description: "香哈最新菜谱翻页数（持续扩充）"
         required: false
-        default: "120"
+        default: "60"
+      list_only:
+        description: "只扫列表补标题/封面，不抓详情（1=是，0=抓详情）"
+        required: false
+        default: "1"
   push:
     branches: [main]
     paths:
@@ -40,6 +44,12 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 默认只写增量索引与详情，跳过 260MB 历史图片
+          sparse-checkout: |
+            /*
+            !/static/images/recipes/
+          sparse-checkout-cone-mode: false
 
       - uses: actions/setup-python@v5
         with:
@@ -60,11 +70,13 @@ jobs:
           SCRAPE_PROXY: ${{ secrets.SCRAPE_PROXY }}
         run: |
           set +e
+          LIST_ONLY=""
+          if [ "${{ github.event.inputs.list_only || '1' }}" = "1" ]; then LIST_ONLY="--list-only"; fi
           python scripts/scrape_recipes.py \
-            --source "${{ github.event.inputs.source || 'all' }}" \
-            --pages "${{ github.event.inputs.pages || '2' }}" \
-            --new-pages "${{ github.event.inputs.new_pages || '120' }}" \
-            --limit "${{ github.event.inputs.limit || '900' }}"
+            --source "${{ github.event.inputs.source || 'xiangha' }}" \
+            --pages "${{ github.event.inputs.pages || '1' }}" \
+            --new-pages "${{ github.event.inputs.new_pages || '60' }}" \
+            --limit "${{ github.event.inputs.limit || '900' }}" $LIST_ONLY
           code=$?
           echo "scrape_exit=$code" >> "$GITHUB_OUTPUT"
           echo "爬虫退出码: $code"
