@@ -69,6 +69,12 @@ def test_register_login_and_order_flow():
     assert "已确认" in r.stdout
     r = _run(["--command", f"[确认订单] {oid}", "--actor", "someoneelse"])
     assert "需要管理员权限" in r.stdout
+    r = _run(["--command", f"[重置订单] {oid}", "--actor", "someoneelse"])
+    assert "需要管理员权限" in r.stdout
+    r = _run(["--command", f"[重置订单] {oid}", "--actor", "liziwei626"])
+    assert "已重置为待确认" in r.stdout
+    r = _run(["--command", f"[确认订单] {oid}", "--actor", "liziwei626"])
+    assert "已确认" in r.stdout
 
     r = _run(["--command", f"[保存搭配] {uname}|周末餐|1,3,5"])
     assert "搭配已保存" in r.stdout, r.stdout + r.stderr
@@ -109,6 +115,41 @@ def test_queue_command():
     r = _run(["--command", "[补全] 424242"])
     assert "已加入补全队列" in r.stdout
     assert os.path.exists(os.path.join(ROOT, "data", "queue", "424242.json"))
+
+
+def test_live_sync_feeds_build_data(tmp_path, monkeypatch):
+    """采集/精选导入写入 data/extra + data/details 后，构建能合并进浏览索引。"""
+    from scripts import build_static_site as bs
+    from scripts import scrape_recipes as sr
+
+    index = [
+        {"id": 1, "title": "旧菜", "category": "家常菜", "source": "douguo",
+         "source_url": "https://x/1", "img": "a.jpg"},
+    ]
+    (tmp_path / "index.json").write_text(json.dumps(index, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(sr, "INDEX_FILE", str(tmp_path / "index.json"))
+    monkeypatch.setattr(sr, "EXTRA_DIR", str(tmp_path / "extra"))
+    monkeypatch.setattr(sr, "DETAILS_DIR", str(tmp_path / "details"))
+    stats = sr.sync_live([
+        {"title": "覆盖旧菜", "category": "素菜", "source": "douguo",
+         "source_url": "https://x/1", "ingredients": ["茄子"], "steps": ["炒"],
+         "image_path": "https://cdn/y.jpg"},
+        {"title": "新菜", "category": "汤羹", "source": "xiangha",
+         "source_url": "https://www.xiangha.cn/caipu/9999999.html",
+         "ingredients": ["土豆"], "steps": ["炖"], "image_path": "https://cdn/x.jpg"},
+    ])
+    assert stats == {"updated": 2, "added": 1}
+    assert (tmp_path / "details" / "1.json").exists()
+    assert (tmp_path / "details" / "9999999.json").exists()
+    assert any((tmp_path / "extra").glob("batch-*.json"))
+
+    monkeypatch.setattr(bs, "DATA", str(tmp_path))
+    (tmp_path / "titles").mkdir()
+    (tmp_path / "details").mkdir(exist_ok=True)
+    items, details = bs.load_data()
+    assert len(items) == 2 and "9999999" in details
+    item1 = next(x for x in items if x["id"] == 1)
+    assert item1["title"] == "覆盖旧菜" and item1["category"] == "素菜"
 
 
 def test_cleanup():
@@ -164,8 +205,11 @@ def test_build_site():
         first_card = os.path.join(out, manifest["all"][0][0])
         assert os.path.getsize(first_card) < 1_500_000
 
-        # 详情按条存放在仓库里，由浏览器直读 raw；Pages 不再打包详情
-        assert not os.path.exists(os.path.join(out, "data", "details"))
+        # 详情除了仓库按条直读 raw，也随 Pages 发布一份，作为 raw 不可达时的同源兜底
+        details_out = os.path.join(out, "data", "details")
+        assert os.path.isdir(details_out) and os.listdir(details_out)
+        first_detail = os.listdir(details_out)[0]
+        assert json.load(open(os.path.join(details_out, first_detail), encoding="utf-8"))["ingredients"] is not None
 
         assert os.path.exists(os.path.join(out, "data", "index", "search.json"))
         assert os.path.exists(os.path.join(out, "data", "index", "ingredients.json"))
