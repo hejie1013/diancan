@@ -1,0 +1,51 @@
+name: Bulk Enrich Missing Details
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/bulk_enrich.py"
+      - ".github/workflows/bulk_enrich.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  # 与自动补全/按需补全共享互斥组，避免多个工作流同时写 data/details
+  group: enrich-details
+  cancel-in-progress: false
+
+jobs:
+  bulk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/static/images/recipes/
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests beautifulsoup4 lxml recipe-scrapers
+
+      - name: Bulk enrich shard ${{ matrix.shard }}
+        run: |
+          python scripts/bulk_enrich.py \
+            --shard-index ${{ matrix.shard }} \
+            --shard-count 4 \
+            --workers 12 \
+            --commit-every 2000
