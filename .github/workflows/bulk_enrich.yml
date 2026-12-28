@@ -8,7 +8,7 @@ on:
       - "scripts/bulk_enrich.py"
       - ".github/workflows/bulk_enrich.yml"
   schedule:
-    # 定时兜底：若本轮未完成，稍后自动续跑
+    # 定时兜底：若还有缺失项，自动续跑
     - cron: "0 */2 * * *"
 
 permissions:
