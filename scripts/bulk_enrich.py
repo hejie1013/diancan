@@ -163,6 +163,9 @@ def main() -> int:
     if args.shard_count < 1 or not (0 <= args.shard_index < args.shard_count):
         log.error("shard 参数非法")
         return 2
+    # Actions checkout 默认没有 git 身份；提前配置，避免每批 commit 失败
+    git("config", "user.name", "github-actions[bot]")
+    git("config", "user.email", "github-actions[bot]@users.noreply.github.com")
 
     targets = missing_targets()
     if args.shard_count > 1:
