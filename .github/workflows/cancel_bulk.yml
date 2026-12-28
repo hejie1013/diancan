@@ -14,4 +14,4 @@ jobs:
   stop:
     runs-on: ubuntu-latest
     steps:
-      - run: echo "cancel any running bulk enrich"
+      - run: echo "cancelling stalled bulk enrich (503)"
