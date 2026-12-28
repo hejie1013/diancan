@@ -141,7 +141,14 @@ def fetch_one(item: tuple[int, str, dict]) -> tuple[int, dict | None, str | None
             return rid, None, "fetch failed"
         parsed = parse_html(html, url)
         if not parsed:
-            return rid, None, "parse failed"
+            # 源页面能打开但没有文字食材/步骤（多为视频/图解菜谱），写说明占位避免永远“待补全”
+            parsed = {
+                "title": entry.get("title") or f"菜谱 #{rid}",
+                "ingredients": [],
+                "steps": ["原页面为图解/视频菜谱，暂无文字食材与步骤，请点原文链接查看。"],
+                "description": "香哈原页面未提供文字食材与步骤（可能为图解或视频菜谱），可点原文链接查看。",
+                "cover": entry.get("img"),
+            }
         title = parsed.get("title") or entry.get("title") or f"菜谱 #{rid}"
         detail = {
             "ingredients": parsed.get("ingredients") or [],
