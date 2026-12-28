@@ -8,15 +8,15 @@ on:
       - "scripts/bulk_enrich.py"
       - ".github/workflows/bulk_enrich.yml"
   schedule:
-    # 每 30 分钟自动续跑；香哈 503 时脚本会在 300 条后自动提前退出
+    # 每 30 分钟自动续跑；香哈 503 时限流保护会提前退出
     - cron: "*/30 * * * *"
 
 permissions:
   contents: write
 
 concurrency:
-  # 与自动补全/按需补全共享互斥组，避免多个工作流同时写 data/details
-  group: enrich-details
+  # 独立并发组，避免被 enrich / auto_enrich 的排队取消
+  group: bulk-enrich
   cancel-in-progress: false
 
 jobs:

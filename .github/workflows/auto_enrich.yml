@@ -1,9 +1,7 @@
 name: Auto Enrich
 
 on:
-  schedule:
-    # 每 30 分钟慢速补全一小批，控制仓库体积；主要补全靠网页按需触发（约 1 分钟）
-    - cron: "*/30 * * * *"
+  # 批量补全期间暂停定时任务，避免与 Bulk Enrich 争抢香哈请求；补全完成后可恢复 schedule
   workflow_dispatch:
     inputs:
       limit:
@@ -38,8 +36,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
-
       - name: Install deps
         run: |
           python -m pip install --upgrade pip
