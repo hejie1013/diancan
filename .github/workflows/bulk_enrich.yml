@@ -8,7 +8,7 @@ on:
       - "scripts/bulk_enrich.py"
       - ".github/workflows/bulk_enrich.yml"
   schedule:
-    # 每 2 小时自动续跑；单次最长 90 分钟，避免定时任务打断正在运行的补全
+    # 定时兜底：若本轮未完成，稍后自动续跑
     - cron: "0 */2 * * *"
 
 permissions:
@@ -16,7 +16,6 @@ permissions:
 
 concurrency:
   group: bulk-enrich
-  # 不自动取消正在运行的任务；补全会分批提交，下次从剩余项继续
   cancel-in-progress: false
 
 jobs:
