@@ -17,7 +17,7 @@ permissions:
 concurrency:
   # 与自动补全/按需补全共享互斥组，避免多个工作流同时写 data/details
   group: enrich-details
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   bulk:
@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,6 +53,6 @@ jobs:
         run: |
           python scripts/bulk_enrich.py \
             --shard-index ${{ matrix.shard }} \
-            --shard-count 8 \
+            --shard-count 16 \
             --workers 6 \
             --commit-every 4000
