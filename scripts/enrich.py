@@ -224,6 +224,23 @@ def drop_queue(rid: int) -> None:
         os.remove(p)
 
 
+def bump_queue(rid: int, error: str) -> None:
+    """按需队列失败重试计数，连续失败 3 次后放弃，避免阻塞后面的队列。"""
+    p = os.path.join(QUEUE, f"{rid}.json")
+    if not os.path.exists(p):
+        return
+    try:
+        d = json.load(open(p, encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        d = {"id": rid}
+    d["attempts"] = int(d.get("attempts") or 0) + 1
+    d["last_error"] = str(error)[:200]
+    if d["attempts"] >= 3:
+        os.remove(p)
+    else:
+        save(p, d)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=60)
@@ -293,7 +310,8 @@ def main() -> int:
             x["id"] for x in index
             if str(x["id"]) not in details and x["id"] > cursor
         ]
-        cands.sort(key=lambda i: (0 if str(i) not in titles else 1, i))
+        # 严格按 id 推进游标；若按“有无标题”排序再移动游标，会永久跳过中间的条目
+        cands.sort()
         ids = cands[: args.limit]
         log.info("自动模式：游标 %s，候选 %d，本次 %d", cursor, len(cands), len(ids))
     else:
@@ -321,6 +339,10 @@ def main() -> int:
             html = sess.get(entry["source_url"], "xiangha", referer="https://www.xiangha.cn/")
             if not html:
                 log.warning("抓取失败 #%s", rid)
+                if args.auto:
+                    state["cursor_id"] = max(int(state.get("cursor_id") or 0), rid)
+                else:
+                    bump_queue(rid, "fetch failed")
                 continue
             # 自动模式不留存档，避免仓库里堆积大量小文件；队列/手动模式保留以便离线重解析
             if not args.auto:
@@ -331,8 +353,13 @@ def main() -> int:
             changed.add(rid)
             d = details[str(rid)]
             log.info("补全 #%s %s（食材%d 步骤%d）", rid, titles[str(rid)]["t"], len(d["ingredients"]), len(d["steps"]))
-        drop_queue(rid)
-        state["cursor_id"] = max(int(state.get("cursor_id") or 0), rid)
+            drop_queue(rid)
+        elif args.auto:
+            log.warning("解析失败 #%s，跳过", rid)
+        else:
+            bump_queue(rid, "parse failed")
+        if args.auto:
+            state["cursor_id"] = max(int(state.get("cursor_id") or 0), rid)
 
     written = save_details(details, changed)
     # 详情文件已带标题，只有标题/封面变化明显时才更新 titles 分片
