@@ -34,6 +34,7 @@ EXTRA_DIR = os.path.join(ROOT, "data", "extra")
 DETAILS_DIR = os.path.join(ROOT, "data", "details")
 
 local = threading.local()
+abort_event = threading.Event()
 
 
 def _session() -> Session:
@@ -128,6 +129,8 @@ def commit_and_push(done: int) -> bool:
 
 def fetch_one(item: tuple[int, str, dict]) -> tuple[int, dict | None, str | None]:
     rid, url, entry = item
+    if abort_event.is_set():
+        return rid, None, "aborted"
     try:
         html = _session().get(url, "xiangha", referer="https://www.xiangha.cn/", tries=2, timeout=20)
         if not html:
@@ -198,6 +201,12 @@ def main() -> int:
             else:
                 failed += 1
                 log.debug("失败 #%s: %s", rid, err)
+
+            # 香哈 503 限流时，连续 300 条成功率低于 2% 就主动收手，等下一轮再续
+            if processed >= 300 and done * 50 < processed:
+                log.warning("连续 %d 条成功率过低（成功 %d），可能被限流，提前结束", processed, done)
+                abort_event.set()
+                break
 
             if pending_commit >= args.commit_every or (time.time() - last_commit > 300 and pending_commit):
                 if not args.no_commit:
