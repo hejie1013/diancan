@@ -2,11 +2,9 @@ name: Bulk Enrich Missing Details
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "scripts/bulk_enrich.py"
-      - ".github/workflows/bulk_enrich.yml"
+  schedule:
+    # 每 30 分钟自动续跑；上一次没跑完/超时会自动接着处理剩余缺失项
+    - cron: "*/30 * * * *"
 
 permissions:
   contents: write
@@ -14,13 +12,12 @@ permissions:
 concurrency:
   # 与自动补全/按需补全共享互斥组，避免多个工作流同时写 data/details
   group: enrich-details
-  # 发布修复/重跑时取消旧的长任务，避免重复抓取
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   bulk:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
@@ -53,5 +50,5 @@ jobs:
           python scripts/bulk_enrich.py \
             --shard-index ${{ matrix.shard }} \
             --shard-count 8 \
-            --workers 10 \
-            --commit-every 6000
+            --workers 6 \
+            --commit-every 4000
