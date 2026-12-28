@@ -183,6 +183,7 @@ def main() -> int:
 
     os.makedirs(DETAILS_DIR, exist_ok=True)
     done = failed = processed = 0
+    fail_streak = 0
     pending_commit = 0
     last_commit = time.time()
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
@@ -198,13 +199,15 @@ def main() -> int:
                     json.dump(detail, f, ensure_ascii=False, separators=(",", ":"))
                 done += 1
                 pending_commit += 1
+                fail_streak = 0
             else:
                 failed += 1
+                fail_streak += 1
                 log.debug("失败 #%s: %s", rid, err)
 
-            # 香哈 503 限流时，连续 300 条成功率低于 2% 就主动收手，等下一轮再续
-            if processed >= 300 and done * 50 < processed:
-                log.warning("连续 %d 条成功率过低（成功 %d），可能被限流，提前结束", processed, done)
+            # 香哈 503 限流时，连续失败 80 条就主动收手，等下一轮再续
+            if fail_streak >= 80:
+                log.warning("连续失败 %d 条（已成功 %d），可能被限流，提前结束", fail_streak, done)
                 abort_event.set()
                 break
 
