@@ -3,8 +3,8 @@ name: Bulk Enrich Missing Details
 on:
   workflow_dispatch:
   schedule:
-    # 每 4 小时自动续跑；香哈 503 时会自动提前退出，避免持续请求
-    - cron: "0 */4 * * *"
+    # 每小时自动续跑；香哈 503 时脚本会在 300 条后自动提前退出，避免持续请求
+    - cron: "0 * * * *"
 
 permissions:
   contents: write
