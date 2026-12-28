@@ -181,6 +181,7 @@
     return {
       id: a[0], title: a[1], category: a[2] || "其他", image_url: normImg(a[3]),
       n: 1, has_detail: true, g: a[4] || null, source: a[5] || "xiangha",
+      source_url: a[6] || null,
     };
   }
 
@@ -436,7 +437,7 @@
         title: entry.title,
         category: entry.category,
         source: entry.source,
-        source_url: srcUrl(rid, entry.source),
+        source_url: entry.source_url || srcUrl(rid, entry.source),
         image_url: entry.image_url,
         has_detail: !!d,
         ingredients: d ? d.ingredients : [],
