@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,6 +52,6 @@ jobs:
         run: |
           python scripts/bulk_enrich.py \
             --shard-index ${{ matrix.shard }} \
-            --shard-count 4 \
-            --workers 12 \
-            --commit-every 2000
+            --shard-count 8 \
+            --workers 10 \
+            --commit-every 6000
