@@ -14,6 +14,7 @@ on:
       - "Issue Backend"
       - "Notify New Orders"
       - "Import HowToCook"
+      - "Bulk Enrich Missing Details"
     types: [completed]
     branches: [main]
   schedule:
