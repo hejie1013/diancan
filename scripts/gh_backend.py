@@ -20,6 +20,7 @@ issues 事件触发时执行：
          [下单] username|1:2,3:1
          [确认订单] 订单ID         （仅管理员 GitHub 账号可执行）
          [取消订单] 订单ID         （仅管理员 GitHub 账号可执行）
+         [重置订单] 订单ID         （仅管理员 GitHub 账号可执行，重置为待确认）
          [保存搭配] username|标题|1,2,3
          [补全] 菜谱ID
 
@@ -299,11 +300,15 @@ def cmd_order_status(args: str, status: str, actor: str = "") -> str:
     if not o:
         return bad(f"订单 #{oid} 不存在")
     o["status"] = status
-    o["handled_at"] = now_iso()
-    o["handled_by"] = actor or "github-actions"
+    if status == "pending":
+        o.pop("handled_at", None)
+        o.pop("handled_by", None)
+    else:
+        o["handled_at"] = now_iso()
+        o["handled_by"] = actor or "github-actions"
     save(p, o)
     rebuild_db()
-    label = "已确认" if status == "confirmed" else "已取消"
+    label = {"confirmed": "已确认", "cancelled": "已取消", "pending": "已重置为待确认"}[status]
     return ok(f"订单 #{oid} {label}")
 
 
@@ -382,6 +387,8 @@ def dispatch(text: str, body: str = "", actor: str = "") -> str:
         return cmd_order_status(rest, "confirmed", actor)
     if cmd == "取消订单":
         return cmd_order_status(rest, "cancelled", actor)
+    if cmd == "重置订单":
+        return cmd_order_status(rest, "pending", actor)
     if cmd == "保存搭配":
         return cmd_combo(rest, body, actor)
     if cmd == "补全":
