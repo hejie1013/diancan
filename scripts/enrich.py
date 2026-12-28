@@ -181,7 +181,14 @@ def parse_with_bs4(html: str) -> dict | None:
         txt = re.sub(r"^\d+[.、]\s*", "", txt)
         if txt:
             steps.append(txt)
-    if not ings or not steps:
+    if not steps:
+        # 部分页面没有做法步骤，只有小贴士；至少保留可读内容
+        tips = [re.sub(r"\s+", " ", n.get_text(" ", strip=True)).strip()
+                for n in soup.select(".rec_tips p, .rec_tips li")]
+        tips = [t for t in tips if t]
+        if tips:
+            steps = [f"小贴士：{t}" for t in tips[:5]]
+    if not ings and not steps:
         return None
     cover = None
     c = soup.select_one(".rec_pic .pic img, .rec_pic .pic video, .rec_pic img")
