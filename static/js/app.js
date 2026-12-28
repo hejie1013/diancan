@@ -54,6 +54,7 @@ const SOURCE_LABEL = {
   xiachufang: "下厨房",
   douguo: "豆果美食",
   xiangha: "香哈",
+  howtocook: "开源菜谱",
   manual: "本地",
 };
 
