@@ -2,6 +2,11 @@ name: Bulk Enrich Missing Details
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/bulk_enrich.py"
+      - ".github/workflows/bulk_enrich.yml"
   schedule:
     # 每 30 分钟自动续跑；上一次没跑完/超时会自动接着处理剩余缺失项
     - cron: "*/30 * * * *"
