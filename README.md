@@ -30,12 +30,15 @@ static/js/app.js              UI 公共逻辑
 scripts/build_static_site.py  Pages 构建（分片、同名合并、路径改写、db.json 聚合）
 scripts/gh_backend.py         Issue 后端（注册/下单/确认/搭配/补全）
 scripts/scrape_recipes.py     采集
+scripts/import_howtocook.py   GitHub 开源菜谱库 HowToCook 增量导入
 scripts/enrich.py             详情补全（recipe-scrapers 兜底 + BeautifulSoup）
 scripts/fill_titles.py        标题/封面批量补全
 scripts/notify_new_orders.py  订单通知
 scripts/make_user.py          本地生成用户文件（PBKDF2）
 data/index.json               20 万条轻量索引 {id,title,category,source,source_url,img}
 data/extra/batch-*.json       每日采集/精选导入的增量索引（构建时叠加到 index.json）
+data/extra/howtocook-*.json   GitHub 开源菜谱库 HowToCook 的增量索引
+data/howtocook_state.json     HowToCook 已同步文件/图片的 blob SHA（用于增量跳过）
 data/details/<id>.json        每条一个详情文件（含 ingredients/steps/title/img），Pages 同源优先、raw 兜底
 data/titles/part-NN.json      后台补全的标题/封面/分类分片
 data/store/users/*.json       用户
@@ -99,17 +102,42 @@ python scripts/make_user.py --username liziwei626 --password 新密码 --role ad
 | `/admin/orders` | 管理员接单；确认/取消生成对应 Issue |
 | `/combo` | 自由搭配：跨分类勾选 → 合并食材清单 → 加购 / 保存搭配 |
 
+### 手机 / 平板适配
+
+- **手机（≤760px）**：双列卡片、分类/筛选横向滚动、输入框 16px（避免 iOS 自动放大）、触控目标 ≥42px、底部安全区、购物车表格自动变成卡片列表。
+- **平板（761–1080px）**：3–4 列卡片、食材两列、搭配页双栏；更宽屏保持桌面布局。
+- 图片懒加载 + `aspect-ratio` 固定占位，滚动不跳动；导航栏可横向滑动不换行。
+
 ---
 
 ## 四、数据管道
 
-### 1. 采集（`scripts/scrape_recipes.py` / `scripts/build_index.py`）
+### 1. 数据源策略：不再重复抓取
+
+参考了多个开源菜谱项目：
+
+| 项目 | 特点 | 是否采用 |
+| :--- | :--- | :--- |
+| [Anduin2017/HowToCook](https://github.com/Anduin2017/HowToCook) | 374 道中文菜谱，Markdown + 图片，Unlicense，持续更新 | ✅ 作为零抓取主数据源 |
+| HowToCook-mcp / CookEverything | 基于 HowToCook 的 JSON/MCP 二次封装 | 参考其结构化字段 |
+| dspray95/open-recipe | 英文开放菜谱数据集 | 语种不匹配，未采用 |
+
+**三层数据源（全部在 GitHub 内）**：
+
+1. **Tier A 开源菜谱（零抓取）**：`scripts/import_howtocook.py` 通过 GitHub API 读取上游 `git tree`，按 blob SHA 只拉取有变化的 Markdown；上游没变化时一次请求后直接跳过，不下载任何菜谱。封面从上游仓库下载并压缩成 640px WebP（`static/images/recipes/htc-*.webp`），写入 `data/extra/howtocook-*.json` + `data/details/<id>.json`。
+2. **Tier B 轻量索引**：`scripts/scrape_recipes.py --list-only` 只扫香哈列表页，补标题/封面/分类，不进入详情页；`scrape.yml` 每周一次。新条目先以“待补全”卡片出现。
+3. **Tier C 按需详情**：用户点开某道菜 → 生成 `[补全]` Issue → Actions 只抓这一条并永久写入 `data/details`。抓过一次之后所有人直接读缓存，不重复抓。
+
+> 结果：每天只做 1 次 GitHub API tree 比对；香哈列表每周扫一次；详情只在用户真正点开时抓一次。
+
+### 2. 采集（`scripts/scrape_recipes.py` / `scripts/build_index.py`）
 - 香哈 sitemap 47 个分片，每片 1 万 URL，20 次请求拿到 20 万条索引
 - 下厨房 / 豆果有风控，走 `data/curated_recipes.json` + `scripts/import_curated.py`
-- `scrape.yml` 每日 03:00 UTC 运行，可 `workflow_dispatch` 指定来源/页数/条数
+- `scrape.yml` 每周日 03:00 UTC 运行，默认 `--list-only`，可 `workflow_dispatch` 指定来源/页数/条数/是否抓详情
 - 新抓到的菜谱直接写 `data/extra/batch-YYYY-MM-DD.json`（小增量）和 `data/details/<id>.json`，不再只写站点不读的 `data/recipes.json`；构建时自动叠加到 `index.json` 之上
+- `import_howtocook.py` 的增量状态存 `data/howtocook_state.json`；上游文件 blob SHA 不变就跳过
 
-### 2. 按需补全（`scripts/enrich.py`）
+### 3. 按需补全（`scripts/enrich.py`）
 - 队列 `data/queue/*.json`（详情页点「抓取完整做法」→ `[补全]` Issue 写入）
 - **不再等定时任务**：`issue_backend.yml` 在同一个 Issue 工作流里立即抓取这一条并提交，约 1 分钟
 - 解析优先 `recipe-scrapers`（离线 `scrape_html(html, online=False)`），失败回退 BeautifulSoup
@@ -118,19 +146,19 @@ python scripts/make_user.py --username liziwei626 --password 新密码 --role ad
 - `--auto` 模式：`auto_enrich.yml` 每 30 分钟 60 条慢速兜底（游标 `data/details_state.json`）
 - `--reparse`：离线重解析已有 HTML，不发请求
 
-### 3. 标题批量补全（`scripts/fill_titles.py`）
+### 4. 标题批量补全（`scripts/fill_titles.py`）
 - 香哈最新菜谱分页，1 次请求 24 条标题/封面/分类
-- 只写 `data/titles.json` 与 `data/index/backfill_state.json`，构建时合并
+- 只写 `data/titles/part-*.json` 与 `data/index/backfill_state.json`，构建时合并
 - `backfill_titles.yml` 每 4 小时 1500 页（并发 4）
 - 没有待补标题时直接退出；整轮翻不到剩余标题的条目写入 `skipped_ids`，不再每 4 小时空翻 1500 页
 
-### 4. 同名菜合并（`做法1 / 做法2 / …`）
+### 5. 同名菜合并（`做法1 / 做法2 / …`）
 - 构建时按归一化菜名（去括号、去空格、去「的做法 / 家常版 / 正宗」等后缀）分组
 - 同名合并为一张卡片标注「N 种做法」，详情页标签页切换
 - 产物：`data/variants/part-XX.json`；卡片带 `g`（组 ID）与 `n`（做法数）
 - 做法很多时（如可乐鸡翅 300+ 种）只渲染前 24 个标签，**点到哪一条才下载哪一条的详情**
 
-### 5. 订单通知（`scripts/notify_new_orders.py`）
+### 6. 订单通知（`scripts/notify_new_orders.py`）
 - `notify.yml` 每 10 分钟扫 `data/store/orders/*.json` 中 `status=pending` 且 `notified_at` 为空
 - 按 `NOTIFY_CHANNEL=qq|wecom` 推送；成功后回写 `notified_at` 并重建 `db.json`
 - 幂等：`notified_at` 去重
@@ -146,7 +174,8 @@ python scripts/make_user.py --username liziwei626 --password 新密码 --role ad
 | `ci.yml` | push / PR | `pytest -q` |
 | `pages.yml` | push main / 数据工作流完成（workflow_run）/ 每 6 小时 / 手动 | 构建并发布 Pages |
 | `issue_backend.yml` | `issues: [opened]` | 执行 Issue 指令、回评论、关 Issue、提交 `data/store` |
-| `scrape.yml` | 每日 03:00 UTC / 手动 | 采集菜谱与图片 |
+| `scrape.yml` | 每周日 03:00 UTC / 手动 | 轻量扫描香哈列表（默认不抓详情） |
+| `import_howtocook.yml` | 每日 04:00 UTC / 手动 | 增量导入 HowToCook 开源菜谱（无变化零下载） |
 | `auto_enrich.yml` | 每 30 分钟 / 手动 | 慢速补全 60 条详情（主要补全靠按需） |
 | `enrich.yml` | 每 15 分钟 / `data/queue/**` 变更 / 手动 | 处理按需补全队列（失败重试 3 次后放弃，不阻塞队列） |
 | `backfill_titles.yml` | 每 4 小时 / 手动 | 批量补标题/封面/分类 |
@@ -215,6 +244,8 @@ python scripts/gh_backend.py --rebuild-db           # 重建 data/store/db.json
 | Actions checkout 慢 | 高频任务每次拉 260MB 历史图片 | 高频工作流 sparse-checkout 跳过图片目录，测试/发布按需取 |
 | Pages 体积大 | 复制全部 10,015 张图片 | 只复制被引用的 8,411 张，跳过 1,604 张未引用图（约 48MB） |
 | 重复菜谱 | 旧数据 1,334 条与香哈原 ID 指向同一 source_url | 构建时按 source_url 去重，优先保留有详情/本地封面的一条 |
+| 手机/平板难用 | 导航不换行溢出、搜索框固定 260px、购物车表格超宽 | 双列卡片、横向滚动分类、表格变卡片、触控目标 ≥42px、安全区适配 |
+| 每天重复抓取上千请求 | 每日抓列表 + 最多 900 条详情 | HowToCook 按 blob SHA 增量导入；香哈 list-only 每周一次；详情按需抓一次永久缓存 |
 | 仓库体积涨得快 | 每次补全都重写 10MB 详情 + 24MB 标题 | 详情按条、标题分片（每条一行），一次补全只产生几十 KB 的 diff |
 | 补全要等 15 分钟 | 只靠 `*/15` 定时任务 | `[补全]` Issue 在同一个工作流里**立即抓取**，约 1 分钟 |
 | 补全后页面不刷新 | 要等 Pages 重建（最长 6 小时） | 数据工作流完成即触发 Pages 重建；详情页轮询优先同源详情，raw/最新 SHA 兜底 |
