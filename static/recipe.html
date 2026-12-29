@@ -175,7 +175,7 @@
         await api("/api/cart", { method: "POST", body: { recipe_id: rid, quantity: 1 } });
         toast("已加入购物车", "ok");
       } catch (e) {
-        if (e.status === 401) { toast("请先登录", "err"); setTimeout(() => location.href = "/login", 800); }
+        if (e.status === 401) { toast("请先登录", "err"); setTimeout(redirectToLogin, 800); }
         else toast(e.message, "err");
       }
     }
