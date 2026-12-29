@@ -501,46 +501,8 @@
       return ok(session());
     }
     if (path === "/api/auth/register" && method === "POST") {
-      var uname = String(body.username || "").trim();
-      var email = String(body.email || "").trim();
-      if (uname.length < 3) return result(400, "用户名至少 3 个字符");
-      if (String(body.password || "").length < 8) return result(400, "密码至少 8 个字符");
-      if (!/^[\w\u4e00-\u9fa5.-]{3,64}$/.test(uname)) return result(400, "用户名含非法字符");
-      var users0 = localUsers();
-      if (users0[uname.toLowerCase()]) return result(400, "用户名已被占用");
-      if (email) {
-        for (var lk in users0) {
-          if (String(users0[lk].email || "").toLowerCase() === email.toLowerCase()) {
-            return result(400, "邮箱已被占用");
-          }
-        }
-      }
-      var db = await loadDb();
-      if (db.users && db.users[uname.toLowerCase()]) return result(400, "用户名已被占用");
-      if (email) {
-        for (var uk in db.users) {
-          if (String(db.users[uk].email || "").toLowerCase() === email.toLowerCase()) {
-            return result(400, "邮箱已被占用");
-          }
-        }
-      }
-      var salt = randHex(16);
-      var hash = await pbkdf2(body.password, salt);
-      var email2 = email || (uname + "@local");
-      var user0 = {
-        username: uname,
-        email: email2,
-        salt: salt,
-        hash: hash,
-        iterations: 150000,
-        role: "user",
-        created_at: new Date().toISOString(),
-      };
-      users0[uname.toLowerCase()] = user0;
-      lset(L_USERS, users0);
-      var pub = { username: uname, email: email2, role: "user", created_at: user0.created_at };
-      setSession(pub);
-      return ok(pub, 201);
+      // 本站固定 10 个使用账号，不开放自助注册
+      return result(403, "本站已固定 10 个使用账号，请直接登录");
     }
     if (path === "/api/auth/login" && method === "POST") {
       var idf = String(body.username || "").trim();
