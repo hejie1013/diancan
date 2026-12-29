@@ -24,7 +24,7 @@
       try {
         const orders = await api("/api/orders");
         if (!orders.length) {
-          wrap.innerHTML = '<div class="empty">还没有订单，去<a href="/">首页</a>点几道菜吧～<br>提交 Issue 后约 1 分钟订单会出现在这里。</div>';
+          wrap.innerHTML = '<div class="empty">还没有订单，去<a href="/">首页</a>点几道菜吧～</div>';
           return;
         }
         wrap.innerHTML = orders.map(o => `
@@ -37,9 +37,10 @@
             <ul style="margin:0;padding-left:18px">
               ${o.items.map(i => `<li>${escapeHtml(i.recipe_title || i.title || ("菜谱#" + i.recipe_id))} × ${i.quantity}</li>`).join("")}
             </ul>
+            ${o.local ? `<div style="margin-top:10px;text-align:right"><a class="btn sm ghost" target="_blank" rel="noopener" href="${escapeHtml(o.issue_url || "#")}">同步到 GitHub（可选）</a></div>` : ""}
           </div>`).join("");
       } catch (e) {
-        if (e.status === 401) { location.href = "/login"; return; }
+        if (e.status === 401) { redirectToLogin(); return; }
         wrap.innerHTML = `<div class="empty">加载失败：${escapeHtml(e.message)}</div>`;
       }
     }
