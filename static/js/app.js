@@ -96,6 +96,14 @@ async function renderNav(active) {
     html += `<a class="link" href="/login">登录</a>`;
   }
   nav.innerHTML = html;
+  // 管理员：在导航上直接显示待确认订单数量
+  if (user && user.role === "admin") {
+    try {
+      const pending = await api("/api/admin/orders?status=pending");
+      const link = nav.querySelector(".admin-tag");
+      if (link && pending && pending.length) link.textContent = "🔔 订单后台 (" + pending.length + ")";
+    } catch (e) {}
+  }
   return user;
 }
 
