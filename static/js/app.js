@@ -114,3 +114,19 @@ async function logout(e) {
 function getQuery(name) {
   return new URLSearchParams(location.search).get(name);
 }
+
+/* 登录跳转：记住当前页面，登录后自动回到原位置 */
+function redirectToLogin() {
+  try { localStorage.setItem("after_login", location.href); } catch (e) {}
+  location.href = "/login";
+}
+
+function afterLoginRedirect() {
+  var next = null;
+  try {
+    next = localStorage.getItem("after_login");
+    localStorage.removeItem("after_login");
+  } catch (e) {}
+  if (next && next.indexOf(location.origin + "/") === 0) location.href = next;
+  else location.href = "/";
+}
