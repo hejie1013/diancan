@@ -9,6 +9,106 @@
       "iterations": 150000,
       "role": "admin",
       "created_at": "2026-12-17T06:01:23.315592+00:00"
+    },
+    "can01": {
+      "username": "can01",
+      "email": "can01@diancan.local",
+      "salt": "5de3f0030c45bfeca727824b31f12411",
+      "hash": "0fcf7e1b8d60ccb195fe249150fa4795c085de7826a9a6f87d4bd27424bdcfe6",
+      "iterations": 150000,
+      "role": "user",
+      "github_login": "can01",
+      "created_at": "2026-12-29T10:05:29+00:00"
+    },
+    "can02": {
+      "username": "can02",
+      "email": "can02@diancan.local",
+      "salt": "fc60d6ee2d85cdb01878de4d33290bf3",
+      "hash": "bed44c0abf0d956357fb191bbaab3a5be62db20d41613f32fd64691156c86252",
+      "iterations": 150000,
+      "role": "user",
+      "github_login": "can02",
+      "created_at": "2026-12-29T10:05:29+00:00"
+    },
+    "can03": {
+      "username": "can03",
+      "email": "can03@diancan.local",
+      "salt": "bbdc8a4f185928b8f0dae0cf6da0fb27",
+      "hash": "70877f10dd7ef22680095ceb78e2fd8ff65801a4a9c22fdba60cb1ef28baf7c0",
+      "iterations": 150000,
+      "role": "user",
+      "github_login": "can03",
+      "created_at": "2026-12-29T10:05:29+00:00"
+    },
+    "can04": {
+      "username": "can04",
+      "email": "can04@diancan.local",
+      "salt": "92a37426a388965e83757f6d413ab756",
+      "hash": "b7bf5ac3317f00b0082f4959c9c3b3c12f04434bf74ba75a40263a40019c0d19",
+      "iterations": 150000,
+      "role": "user",
+      "github_login": "can04",
+      "created_at": "2026-12-29T10:05:29+00:00"
+    },
+    "can05": {
+      "username": "can05",
+      "email": "can05@diancan.local",
+      "salt": "4e753a42eff5cdf6b4108080cb873540",
+      "hash": "f350ca02a1138f74e493fab304baef4461932af6588045017f6005a54f16b6c6",
+      "iterations": 150000,
+      "role": "user",
+      "github_login": "can05",
+      "created_at": "2026-12-29T10:05:29+00:00"
+    },
+    "can06": {
+      "username": "can06",
+      "email": "can06@diancan.local",
+      "salt": "d1ea26f359c11b53ed3dc89ae33d18c0",
+      "hash": "6fb036af6961559f48a6c447b3c0bab79865b18dc772429cf435dd00f221619f",
+      "iterations": 150000,
+      "role": "user",
+      "github_login": "can06",
+      "created_at": "2026-12-29T10:05:29+00:00"
+    },
+    "can07": {
+      "username": "can07",
+      "email": "can07@diancan.local",
+      "salt": "90d17513d707e2184a062f843c602ccf",
+      "hash": "cae051190fe848a0b552270e38925e552adedb60379bc2ab4be2404e0818d33e",
+      "iterations": 150000,
+      "role": "user",
+      "github_login": "can07",
+      "created_at": "2026-12-29T10:05:29+00:00"
+    },
+    "can08": {
+      "username": "can08",
+      "email": "can08@diancan.local",
+      "salt": "1394200934b2232ba910f90cfa5cfd5b",
+      "hash": "0902144c66352904c8e7c3bd6bb0e9800bff790c31b609d96a07e09b605b0dc9",
+      "iterations": 150000,
+      "role": "user",
+      "github_login": "can08",
+      "created_at": "2026-12-29T10:05:29+00:00"
+    },
+    "can09": {
+      "username": "can09",
+      "email": "can09@diancan.local",
+      "salt": "b36428147d092b715a5f2be5affdbb4f",
+      "hash": "c81ad228f490b950f5df21d2b0c979ed50d8362414e146d199b858c3b5c402d1",
+      "iterations": 150000,
+      "role": "user",
+      "github_login": "can09",
+      "created_at": "2026-12-29T10:05:29+00:00"
+    },
+    "can10": {
+      "username": "can10",
+      "email": "can10@diancan.local",
+      "salt": "146b64845ebe1ad63ffd6c3eabec85a0",
+      "hash": "c1f0dad0f514d6508bc196b4105981c892a65928ce5d62e93392b3c621e874d1",
+      "iterations": 150000,
+      "role": "user",
+      "github_login": "can10",
+      "created_at": "2026-12-29T10:05:29+00:00"
     }
   },
   "orders": {},
