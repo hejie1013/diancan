@@ -94,7 +94,6 @@ async function renderNav(active) {
     html += `<a class="link" href="#" onclick="logout(event)">退出</a>`;
   } else {
     html += `<a class="link" href="/login">登录</a>`;
-    html += `<a class="link" href="/register">注册</a>`;
   }
   nav.innerHTML = html;
   return user;
