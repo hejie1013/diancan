@@ -1,96 +1,29 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fffaf3">
   <title>订单后台 · 菜谱小站</title>
   <link rel="stylesheet" href="/static/css/style.css">
 </head>
-<body>
+<body data-page="admin">
   <header class="nav"></header>
-  <main>
+  <main class="narrow">
     <div class="toolbar">
-      <h1>🔔 订单后台（管理员）</h1>
-      <div class="filter-tabs" id="tabs">
-        <button data-status="" class="active">全部</button>
-        <button data-status="pending">待确认</button>
-        <button data-status="confirmed">已确认</button>
-        <button data-status="cancelled">已取消</button>
-      </div>
+      <h1>订单后台</h1>
+      <span id="lastRefresh" class="muted" role="status"></span>
       <button class="btn ghost" id="btnRefresh">刷新</button>
     </div>
-    <div id="pending" class="issue-notice" style="display:none"></div>
-    <div id="wrap"><div class="empty">加载中…</div></div>
+    <div class="filter-tabs" id="tabs" role="group" aria-label="按订单状态筛选">
+      <button data-status="" class="active" aria-pressed="true">全部</button>
+      <button data-status="pending" aria-pressed="false">待确认</button>
+      <button data-status="confirmed" aria-pressed="false">已确认</button>
+      <button data-status="cancelled" aria-pressed="false">已取消</button>
+    </div>
+    <div id="pending" role="alert" class="notice" hidden></div>
+    <div id="wrap" class="order-list"><div class="empty" role="status">加载中…</div></div>
   </main>
   <script src="/static/js/app.js"></script>
-  <script>
-    const wrap = document.getElementById("wrap");
-    const pending = document.getElementById("pending");
-    const STATUS = { pending: "待确认", confirmed: "已确认", cancelled: "已取消" };
-    let current = "";
-
-    async function load(silent = false) {
-      if (!silent) wrap.innerHTML = '<div class="empty">加载中…</div>';
-      try {
-        const url = "/api/admin/orders" + (current ? `?status=${current}` : "");
-        const orders = await api(url);
-        if (!orders.length) { wrap.innerHTML = '<div class="empty">暂无订单</div>'; return; }
-        wrap.innerHTML = orders.map(o => row(o)).join("");
-      } catch (e) {
-        if (e.status === 401) { redirectToLogin(); return; }
-        if (e.status === 403) { wrap.innerHTML = '<div class="empty">需要管理员权限（请用 liziwei626 账号登录）</div>'; return; }
-        wrap.innerHTML = `<div class="empty">加载失败：${escapeHtml(e.message)}</div>`;
-      }
-    }
-
-    function row(o) {
-      const items = o.items.map(i => `<li>${escapeHtml(i.recipe_title || i.title || ("菜谱#" + i.recipe_id))} × ${i.quantity}</li>`).join("");
-      const actions = o.status === "pending"
-        ? `<button class="btn sm ok" onclick="setStatus(${o.id},'confirmed')">确认</button>
-           <button class="btn sm danger" onclick="setStatus(${o.id},'cancelled')">取消</button>`
-        : `<button class="btn sm ghost" onclick="setStatus(${o.id},'pending')">重置为待确认</button>`;
-      return `
-        <div class="detail" style="margin-bottom:16px;padding:18px 22px">
-          <div style="display:flex;align-items:center;gap:12px;margin-bottom:8px">
-            <strong>订单 #${o.id}</strong>
-            <span class="pill ${o.status}">${STATUS[o.status] || o.status}</span>
-            <span style="color:#8a8378;font-size:14px">用户：${escapeHtml(o.username || o.user_id)}</span>
-            <span style="color:#8a8378;font-size:14px;margin-left:auto">${o.created_at ? new Date(o.created_at).toLocaleString() : ""}</span>
-          </div>
-          <ul style="margin:0 0 12px;padding-left:18px">${items}</ul>
-          <div style="display:flex;gap:8px">${actions}</div>
-        </div>`;
-    }
-
-    async function setStatus(id, status) {
-      try {
-        const r = await api(`/api/admin/orders/${id}/status`, { method: "PATCH", body: { status } });
-        if (r && r.local) {
-          toast("订单状态已更新", "ok");
-          load();
-          return;
-        }
-        pending.style.display = "flex";
-        pending.innerHTML = `<span class="grow">将订单 #${id} 标记为「${STATUS[status]}」，需要你（管理员 GitHub 账号）提交一个 Issue 确认。</span>
-          <a class="btn sm" target="_blank" rel="noopener" href="${escapeHtml(r.issue_url)}">前往 GitHub 提交</a>`;
-        toast("已生成处理申请", "ok");
-      } catch (e) { toast(e.message, "err"); }
-    }
-
-    document.querySelectorAll("#tabs button").forEach(b => {
-      b.onclick = () => {
-        document.querySelectorAll("#tabs button").forEach(x => x.classList.remove("active"));
-        b.classList.add("active");
-        current = b.dataset.status;
-        load();
-      };
-    });
-    document.getElementById("btnRefresh").onclick = () => load();
-    // 新订单直接进入后台：每 8 秒自动刷新，切回页面时也立即刷新
-    setInterval(() => { if (!document.hidden) load(true); }, 8000);
-    window.addEventListener("focus", () => load(true));
-
-    load();
-  </script>
 </body>
 </html>
