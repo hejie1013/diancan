@@ -5,6 +5,7 @@
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -12,48 +13,36 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = sys.executable
 GH_BACKEND = os.path.join(ROOT, "scripts", "gh_backend.py")
 
-# 测试产生的文件，结束时统一清理
-CREATED: list[str] = []
+def _backend(tmp_path):
+    """旧版脚本以自身路径定位仓库；隔离至空目录，永不读取或写入真实账户、队列。"""
+    script = tmp_path / 'scripts/gh_backend.py'
+    script.parent.mkdir()
+    shutil.copyfile(GH_BACKEND, script)
 
-
-def _run(args: list[str], env: dict | None = None) -> subprocess.CompletedProcess:
-    e = os.environ.copy()
-    e.pop("GITHUB_TOKEN", None)
-    e.pop("GH_TOKEN", None)
-    if env:
-        e.update(env)
-    return subprocess.run([PY, GH_BACKEND, *args], capture_output=True, text=True, env=e, cwd=ROOT)
+    def run(args):
+        return subprocess.run([PY, str(script), *args], capture_output=True, text=True,
+                              env={'PYTHONUTF8': '1'}, cwd=tmp_path)
+    return run
 
 
 def _pbkdf2(password: str, salt_hex: str) -> str:
     return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt_hex), 150000, 32).hex()
 
 
-def _track(rel: str) -> None:
-    CREATED.append(os.path.join(ROOT, rel))
-
-
-def _remove_user(uname: str) -> None:
-    p = os.path.join(ROOT, "data", "store", "users", uname + ".json")
-    if os.path.exists(p):
-        os.remove(p)
-
-
 # --------------------------------------------------------------------------- #
 # Issue 后端脚本
 # --------------------------------------------------------------------------- #
-def test_command_unknown():
-    r = _run(["--command", "[瞎写] abc"])
+def test_command_unknown(tmp_path):
+    r = _backend(tmp_path)(["--command", "[瞎写] abc"])
     assert "未知指令" in r.stdout
 
 
-def test_register_login_and_order_flow():
+def test_register_login_and_order_flow(tmp_path):
+    _run = _backend(tmp_path)
     uname = "pytest_u1"
-    _remove_user(uname)
 
     r = _run(["--command", f"[注册] {uname} / {uname}@example.com / password123"])
     assert "注册成功" in r.stdout, r.stdout + r.stderr
-    _track(f"data/store/users/{uname}.json")
 
     r = _run(["--command", f"[登录] {uname} / password123"])
     assert "验证通过" in r.stdout
@@ -63,7 +52,6 @@ def test_register_login_and_order_flow():
     r = _run(["--command", f"[下单] {uname}|1:2,3:1"])
     assert "下单成功" in r.stdout, r.stdout + r.stderr
     oid = r.stdout.split("#")[-1].split("，")[0].strip()
-    _track(f"data/store/orders/{oid}.json")
 
     r = _run(["--command", f"[确认订单] {oid}", "--actor", "liziwei626"])
     assert "已确认" in r.stdout
@@ -79,24 +67,23 @@ def test_register_login_and_order_flow():
     r = _run(["--command", f"[保存搭配] {uname}|周末餐|1,3,5"])
     assert "搭配已保存" in r.stdout, r.stdout + r.stderr
     cid = r.stdout.split("#")[-1].split("，")[0].strip()
-    _track(f"data/store/combos/{cid}.json")
 
-    db = json.load(open(os.path.join(ROOT, "data", "store", "db.json"), encoding="utf-8"))
+    db = _json(tmp_path / 'data/store/db.json')
     assert uname in db["users"]
     assert oid in db["orders"] and db["orders"][oid]["status"] == "confirmed"
     assert cid in db["combos"]
 
 
-def test_register_accepts_precomputed_hash():
+def test_register_accepts_precomputed_hash(tmp_path):
     """网页端不传明文密码：只传 salt/hash（JSON body）。"""
+    _run = _backend(tmp_path)
     uname = "pytest_u2"
     salt = "00112233445566778899aabbccddeeff"
     pwd_hash = _pbkdf2("password456", salt)
     body = json.dumps({"email": "u2@example.com", "salt": salt, "hash": pwd_hash, "iterations": 150000})
     r = _run(["--command", f"[注册] {uname}", "--body", body, "--actor", "gh-user-2"])
     assert "注册成功" in r.stdout, r.stdout + r.stderr
-    _track(f"data/store/users/{uname}.json")
-    u = json.load(open(os.path.join(ROOT, "data", "store", "users", uname + ".json"), encoding="utf-8"))
+    u = _json(tmp_path / f'data/store/users/{uname}.json')
     assert u["hash"] == pwd_hash and u["github_login"] == "gh-user-2"
     # 其他 GitHub 账号不能冒用这个用户名下单
     r = _run(["--command", f"[下单] {uname}", "--body",
@@ -107,14 +94,13 @@ def test_register_accepts_precomputed_hash():
               json.dumps({"items": [{"recipe_id": 1, "quantity": 1}]}), "--actor", "gh-user-2"])
     assert "下单成功" in r.stdout, r.stdout + r.stderr
     oid = r.stdout.split("#")[-1].split("，")[0].strip()
-    _track(f"data/store/orders/{oid}.json")
+    assert (tmp_path / f'data/store/orders/{oid}.json').is_file()
 
 
-def test_queue_command():
-    _track("data/queue/424242.json")
-    r = _run(["--command", "[补全] 424242"])
+def test_queue_command(tmp_path):
+    r = _backend(tmp_path)(["--command", "[补全] 424242"])
     assert "已加入补全队列" in r.stdout
-    assert os.path.exists(os.path.join(ROOT, "data", "queue", "424242.json"))
+    assert (tmp_path / 'data/queue/424242.json').is_file()
 
 
 def test_live_sync_feeds_build_data(tmp_path, monkeypatch):
@@ -191,14 +177,11 @@ def test_howtocook_markdown_parser():
     assert recipe_id("dishes/vegetable_dish/番茄炒蛋.md") >= 700000000
 
 
-def test_cleanup():
-    for p in CREATED:
-        if os.path.exists(p):
-            os.remove(p)
-    _remove_user("pytest_u1")
-    _remove_user("pytest_u2")
-    _track("data/store/db.json")
-    _run(["--rebuild-db"])
+def test_rebuild_empty_db(tmp_path):
+    r = _backend(tmp_path)(['--rebuild-db'])
+    assert r.returncode == 0, r.stderr
+    db = _json(tmp_path / 'data/store/db.json')
+    assert all(db[key] == {} for key in ('users', 'orders', 'combos'))
 
 
 # --------------------------------------------------------------------------- #
@@ -218,46 +201,109 @@ def test_index_has_recipes():
     assert os.path.isdir(titles_dir) and os.listdir(titles_dir)
 
 
-def test_build_site():
-    out_name = "site_test"
-    out = os.path.join(ROOT, out_name)
-    try:
-        r = subprocess.run(
-            [PY, os.path.join(ROOT, "scripts", "build_static_site.py"), "--out", out_name, "--skip-images"],
-            capture_output=True, text=True, cwd=ROOT)
-        assert r.returncode == 0, r.stdout + r.stderr
-        for name in ("index.html", "recipe.html", "login.html", "register.html",
-                     "cart.html", "orders.html", "admin.html", "combo.html"):
-            assert os.path.exists(os.path.join(out, name)), name
-        assert not os.path.exists(os.path.join(out, "setup.html"))
+def _json(path):
+    return json.loads(path.read_text(encoding='utf-8'))
 
-        cats = json.load(open(os.path.join(out, "data", "index", "cats.json"), encoding="utf-8"))
-        assert cats["total"] >= 100000 and cats["group_count"] >= 1000
-        assert cats["categories"] and "missing_count" in cats
 
-        manifest = json.load(open(os.path.join(out, "data", "index", "manifest.json"), encoding="utf-8"))
-        # 分片清单必须带条数，前端才能只下载当前页所在的那一片
-        assert manifest["all"] and manifest["all"][0][1] > 0
-        assert manifest["categories"][0]["files"][0][0].startswith("data/index/cards/")
+def _catalog_sample(out):
+    """同名跨分类、食材互斥、25+ 变体及高频食材，用于验证先匹配再合并。"""
+    from scripts import build_static_site as bs
 
-        # 首页只需要 1 片卡片（<= 1MB）
-        first_card = os.path.join(out, manifest["all"][0][0])
-        assert os.path.getsize(first_card) < 1_500_000
+    items = [{'id': 1, 'title': '煎蛋', 'category': '家常菜'},
+             {'id': 2, 'title': '煎蛋（葱香）', 'category': '早餐'},
+             {'id': 3, 'title': '待补全', 'category': '家常菜'}]
+    details = {
+        '1': {'ingredients': ['主料', '鸡蛋 2 个 相克食物', '鸡蛋 2个', '盐 适量'],
+              'steps': ['1. 打蛋', '打蛋', '2、煎熟'], 'description': '煎蛋的详细做法步骤：…'},
+        '2': {'ingredients': ['葱花', '【配料】盐 少许', '鸡蛋 1 个', '<a>相克食物</a>'], 'steps': ['煎']},
+    }
+    for rid in range(4, 4106):
+        items.append({'id': rid, 'title': f'凉菜（{rid}）', 'category': '冷盘'})
+        details[str(rid)] = {'ingredients': ['盐', '醋'], 'steps': ['凉拌']}
+    return bs.build_data(str(out), items, details)
 
-        # 详情除了仓库按条直读 raw，也随 Pages 发布一份，作为 raw 不可达时的同源兜底
-        details_out = os.path.join(out, "data", "details")
-        assert os.path.isdir(details_out) and os.listdir(details_out)
-        first_detail = os.listdir(details_out)[0]
-        assert json.load(open(os.path.join(details_out, first_detail), encoding="utf-8"))["ingredients"] is not None
 
-        assert os.path.exists(os.path.join(out, "data", "index", "search.json"))
-        assert os.path.exists(os.path.join(out, "data", "index", "ingredients.json"))
-        assert os.path.exists(os.path.join(out, "data", "variants"))
+def test_catalog_matching(tmp_path):
+    out = tmp_path / 'sample'
+    mf = _catalog_sample(out)
+    index = out / 'data/index'
+    assert mf['total'] == mf['search_count'] == 4105
+    assert mf['ready_count'] == 2 and mf['missing_count'] == 1 and mf['group_count'] == 3
+    assert _json(out / 'data/details/1.json') == {
+        'ingredients': ['鸡蛋 2 个', '盐 适量'], 'steps': ['打蛋', '煎熟'], 'description': None}
+    assert _json(out / 'data/details/2.json')['ingredients'] == ['葱花', '盐 少许', '鸡蛋 1 个']
 
-        db = json.load(open(os.path.join(out, "data", "store", "db.json"), encoding="utf-8"))
-        assert "liziwei626" in db["users"]
-        html = open(os.path.join(out, "index.html"), encoding="utf-8").read()
-        assert "/setup" not in html and "存储设置" not in html
-        assert "github-store.js" in html
-    finally:
-        subprocess.run(["rm", "-rf", out], check=False)
+    def rows(name, ch):
+        for path in _json(index / f'{name}.json')['parts'][ch]:
+            yield from _json(index / path)
+
+    lookup = {}
+    prev = 0
+    for lo, hi, rel in mf['lookup']:
+        part = _json(index / rel)
+        assert prev < lo == part[0][0] and hi == part[-1][0]
+        prev = hi
+        lookup.update({r[0]: r for r in part})
+    assert len(lookup) == 4105
+    assert lookup[1][4] == lookup[2][4] and lookup[1][7:] == [2, 1]
+    assert lookup[3][-1] == 0
+    assert [r for r in rows('search', '葱') if '葱' in r[1]] == [
+        [2, '煎蛋（葱香）', '早餐', lookup[2][4], 1]]
+    cats = mf['categories']
+    breakfast = next(i for i, c in enumerate(cats) if c['name'] == '早餐')
+    assert _json(out / cats[breakfast]['files'][0][0])[0][0] == 2
+    assert [r for r in rows('ingredients', '葱') if '葱' in r[0]] == [['葱花', [2], [1], [breakfast]]]
+    salt = [x for key, ids, groups, categories in rows('ingredients', '盐') if key == '盐' for x in ids]
+    assert salt == [1, 2, *range(4, 4106)]
+    gid = lookup[4][4]
+    group = _json(out / f'data/variants/part-{gid[:2]}.json')[gid]
+    assert group['n'] == len(group['v']) == 4102
+    assert group['v'][-1][0] == 4105
+
+
+def test_build_site(tmp_path):
+    from scripts import build_static_site as bs
+
+    out = tmp_path / 'site'
+    r = subprocess.run([PY, os.path.join(ROOT, 'scripts', 'build_static_site.py'),
+                        '--out', str(out), '--skip-images'], capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not (out / 'data/store').exists()
+    assert not (out / 'setup.html').exists()
+    assert (out / '.nojekyll').is_file()
+    assert {p.name for p in out.glob('*.html')} == {
+        'index.html', 'recipe.html', 'login.html', 'register.html',
+        'cart.html', 'orders.html', 'admin.html', 'combo.html'}
+    assets = []
+    for path in ('css/style.css', 'js/github-store.js', 'js/sync.js', 'js/app.js'):
+        version = hashlib.sha256((out / 'static' / path).read_bytes()).hexdigest()[:12]
+        assets.append(f'static/{path}?v={version}')
+    for page in out.glob('*.html'):
+        html = page.read_text(encoding='utf-8')
+        assert '/setup' not in html and '存储设置' not in html
+        assert 'window.__CATS__=' in html and 'window.__MANIFEST__=' in html
+        assert not any(pat in html for pat in bs.FORBIDDEN)
+        positions = [html.index(path) for path in assets]
+        assert positions == sorted(positions)
+    app = (out / 'static/js/app.js').read_text(encoding='utf-8')
+    assert not any(pat in app for pat in bs.FORBIDDEN)
+    assert 'recipe.html?id=' in app and 'cart.html' in app
+
+    index = out / 'data/index'
+    cats = _json(index / 'cats.json')
+    assert cats['total'] >= 100000 and cats['group_count'] >= 1000
+    assert cats['categories'] and cats['missing_count'] + cats['ready_count'] == cats['group_count']
+    manifest = _json(index / 'manifest.json')
+    assert manifest['search_count'] == manifest['total']
+    assert manifest['all'] and manifest['all'][0][1] > 0
+    assert manifest['categories'][0]['files'][0][0].startswith('data/index/cards/')
+    assert (out / manifest['all'][0][0]).stat().st_size < 1_500_000
+    assert manifest['lookup'] and (index / manifest['lookup'][0][2]).is_file()
+    first_detail = next((out / 'data/details').glob('*.json'))
+    assert set(_json(first_detail)) == {'ingredients', 'steps', 'description'}
+    for name in ('search', 'ingredients'):
+        parts = _json(index / f'{name}.json')['parts']
+        assert parts and all(parts.values())
+        files = {index / rel for paths in parts.values() for rel in paths}
+        assert len(files) > 1 and max(p.stat().st_size for p in files) <= bs.INDEX_BYTES
+    assert (out / 'data/variants').is_dir()
