@@ -1,0 +1,10 @@
+{
+  "username": "can07",
+  "email": "can07@diancan.local",
+  "salt": "90d17513d707e2184a062f843c602ccf",
+  "hash": "cae051190fe848a0b552270e38925e552adedb60379bc2ab4be2404e0818d33e",
+  "iterations": 150000,
+  "role": "user",
+  "github_login": "can07",
+  "created_at": "2026-12-29T10:05:29+00:00"
+}
