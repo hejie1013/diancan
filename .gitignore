@@ -29,3 +29,10 @@ tmp/
 .DS_Store
 
 !static/images/recipes/.gitkeep
+build/
+/data
+/static/images
+*.keystore
+*.jks
+*.apk
+*.idsig
