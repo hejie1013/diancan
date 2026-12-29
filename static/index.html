@@ -1,394 +1,46 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>菜谱小站 · 首页</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fffaf3">
+  <title>今天吃什么 · 菜谱小站</title>
   <link rel="stylesheet" href="/static/css/style.css">
 </head>
-<body>
+<body data-page="home">
   <header class="nav"></header>
   <main>
-    <section class="hero hero-compact">
-      <h1>🍳 菜谱小站</h1>
-      <p>从下厨房 · 豆果美食 · 香哈 汇聚的家常菜谱库</p>
-    </section>
-
-    <section class="search-panel">
+    <h1 class="sr-only">今天吃什么</h1>
+    <form id="filters" class="search-panel" role="search">
       <div class="searchbar">
-        <input type="text" id="kw" placeholder="搜索菜名，例如：可乐鸡翅 / 番茄炒蛋">
-        <button class="btn" id="btnSearch">搜索菜名</button>
+        <label for="kw">菜名</label>
+        <input type="search" id="kw" placeholder="今天想吃什么？" enterkeyhint="search" autocomplete="off">
+        <button class="btn" id="btnSearch">搜索</button>
       </div>
-      <div class="searchbar ingredient-bar">
-        <input type="text" id="ing" placeholder="按食材找菜，多个食材用空格或逗号分隔，如：土豆 牛肉">
-        <button class="btn ghost" id="btnIngredient">按食材找菜</button>
+      <div class="searchbar">
+        <label for="ing">食材</label>
+        <input type="search" id="ing" placeholder="多种用空格隔开" enterkeyhint="search" aria-describedby="ingHint" autocomplete="off">
+        <button class="btn ghost" id="btnIngredient">筛选</button>
       </div>
-      <div class="quick-ings" id="quickIngs"></div>
-      <p class="search-hint">多个食材用空格、逗号或「+」隔开，会筛出同时包含这些食材的菜谱。</p>
+      <span id="ingHint" class="sr-only">按菜名、分类和食材一起筛选。多个食材用空格或逗号分隔，需同时包含。</span>
+    </form>
+    <div class="quick-ings rail" id="quickIngs" aria-label="常用食材"></div>
+    <section class="categories" aria-label="菜谱分类">
+      <div class="chips rail" id="cats"></div>
+      <button id="catToggle" class="expand" aria-expanded="false" aria-controls="cats" hidden>展开</button>
     </section>
-
-    <section class="filter-panel">
-      <div class="filter-head">
-        <strong>菜谱分类</strong>
-        <span id="catHint"></span>
-      </div>
-      <div class="chips cat-chips" id="cats"></div>
-    </section>
-
-    <div class="result-bar" id="resultBar" style="display:none">
-      <div class="result-title" id="resultTitle"></div>
-      <button class="btn sm ghost" id="btnClearFilter" style="display:none">清空筛选</button>
+    <div class="result-bar" id="resultBar" hidden>
+      <div id="resultTitle" role="status"></div>
+      <button class="text-btn" id="btnClearFilter">清空筛选</button>
     </div>
-
-    <div id="status" class="empty">加载中…</div>
+    <div id="status" class="empty" role="status">加载中…</div>
     <div class="grid" id="grid"></div>
-    <div class="pagination" id="pager" style="display:none"></div>
-    <div class="cart-float" id="cartFloat" style="display:none">
-      <span id="cartInfo">已选 0 份</span>
-      <a class="btn sm" href="/cart">去购物车结算</a>
+    <nav class="pagination" id="pager" aria-label="菜谱翻页" hidden></nav>
+    <div class="cart-float" id="cartFloat" hidden>
+      <span id="cartInfo" aria-live="polite"></span>
+      <a class="btn" href="/cart">去购物车 <span aria-hidden="true">→</span></a>
     </div>
   </main>
-
   <script src="/static/js/app.js"></script>
-  <script>
-    renderNav("/");
-
-    const PAGE_SIZE = 24;
-    const grid = document.getElementById("grid");
-    const statusEl = document.getElementById("status");
-    const pager = document.getElementById("pager");
-    const resultBar = document.getElementById("resultBar");
-    const resultTitle = document.getElementById("resultTitle");
-    const btnClearFilter = document.getElementById("btnClearFilter");
-    const kwInput = document.getElementById("kw");
-    const ingInput = document.getElementById("ing");
-    const catBox = document.getElementById("cats");
-    const catHint = document.getElementById("catHint");
-    const quickIngs = document.getElementById("quickIngs");
-    const cartFloat = document.getElementById("cartFloat");
-    const cartInfo = document.getElementById("cartInfo");
-
-    let query = { type: "browse" };
-    let page = 1;
-    let total = 0;
-    let cartCount = 0;
-
-    const CAT_ICON = {
-      "家常菜": "🍲", "汤羹": "🍜", "烘焙": "🧁", "素菜": "🥬", "其他": "🍽️",
-      "凉菜": "🥗", "主食": "🍚", "早餐": "🥣", "下饭菜": "🍛", "甜品": "🍰",
-      "粥品": "🥘", "快手菜": "⚡", "肉类": "🥩", "水产": "🦐", "蔬菜": "🥦",
-      "饮品": "🥤", "午餐": "🍱", "晚餐": "🍽️", "夜宵": "🌙", "下午茶": "☕",
-      "私房菜": "🏠", "农家菜": "🌾", "开胃菜": "🍋", "宴客菜": "🎉",
-      "懒人食谱": "🛋️", "二人世界": "💕", "生日": "🎂", "宿舍": "🛏️",
-      "蛋奶": "🥚", "鱼类": "🐟", "豆类": "🫘", "五谷杂粮": "🌾"
-    };
-    const QUICK_INGS = ["土豆", "鸡蛋", "番茄", "牛肉", "豆腐", "茄子", "排骨", "鸡肉", "虾", "青椒"];
-
-    function fmt(n) { return Number(n || 0).toLocaleString(); }
-    function catIcon(name) { return CAT_ICON[name] || "🍽️"; }
-
-    function skeleton(n) {
-      grid.innerHTML = Array.from({ length: n }).map(() => `
-        <div class="card sk">
-          <div class="thumb placeholder">🍽</div>
-          <div class="body"><h3>加载中…</h3><div class="src">正在取这一页数据</div></div>
-        </div>`).join("");
-    }
-
-    function cardOf(r) {
-      const div = document.createElement("div");
-      div.className = "card";
-      const nText = r.n > 1 ? ` · <b class="n-dish">${r.n} 种做法</b>` : "";
-      const pending = r.has_detail === false ? ' · <span class="pending-tag">待补全</span>' : "";
-      div.innerHTML = `
-        ${imageOrPlaceholder(r.image_url, r.title, "thumb")}
-        <div class="body">
-          <h3><a href="/recipe?id=${r.id}">${escapeHtml(r.title)}</a></h3>
-          <div class="src">
-            <span class="tag">${escapeHtml(r.category || "其他")}</span>
-            <span class="source">${escapeHtml(sourceLabel(r.source))}</span>${nText}${pending}
-          </div>
-          <div class="actions">
-            <a class="btn sm ghost" href="/recipe?id=${r.id}">查看</a>
-            <button class="btn sm order-btn" onclick="addToCart(${r.id}, this)">🛒 点餐</button>
-          </div>
-        </div>`;
-      return div;
-    }
-
-    async function loadCats() {
-      try {
-        const d = await api("/api/categories");
-        catBox.innerHTML = "";
-        const all = document.createElement("button");
-        all.className = "chip cat-chip";
-        all.dataset.kind = "all";
-        all.innerHTML = `<span class="cat-ico">🍽️</span><span class="cat-name">全部</span><span class="cat-count">${fmt(d.group_count || d.titled_count || d.total)}</span>`;
-        catBox.appendChild(all);
-
-        if ((d.missing_count || 0) > 0) {
-          const missing = document.createElement("button");
-          missing.className = "chip cat-chip";
-          missing.dataset.kind = "missing";
-          missing.innerHTML = `<span class="cat-ico">📝</span><span class="cat-name">待补全</span><span class="cat-count">${fmt(d.missing_count)}</span>`;
-          catBox.appendChild(missing);
-        }
-
-        (d.items || []).forEach(c => {
-          const b = document.createElement("button");
-          b.className = "chip cat-chip";
-          b.dataset.kind = "category";
-          b.dataset.cat = c.name;
-          b.innerHTML = `<span class="cat-ico">${catIcon(c.name)}</span><span class="cat-name">${escapeHtml(c.name)}</span><span class="cat-count">${fmt(c.count)}</span>`;
-          catBox.appendChild(b);
-        });
-        catHint.textContent = `共 ${fmt((d.items || []).length)} 个分类`;
-        markActiveChip();
-      } catch (e) { /* 分类失败不影响列表 */ }
-    }
-
-    function markActiveChip() {
-      catBox.querySelectorAll(".chip").forEach(b => {
-        const kind = b.dataset.kind;
-        const active =
-          (query.type === "browse" && kind === "all") ||
-          (query.type === "missing" && kind === "missing") ||
-          (query.type === "category" && kind === "category" && b.dataset.cat === query.cat);
-        b.classList.toggle("active", active);
-      });
-    }
-
-    function resetInputs(keep) {
-      if (keep !== "kw") kwInput.value = "";
-      if (keep !== "ing") ingInput.value = "";
-    }
-
-    function runBrowse() {
-      resetInputs();
-      query = { type: "browse" };
-      page = 1;
-      markActiveChip();
-      load();
-    }
-
-    function runKeyword() {
-      const kw = kwInput.value.trim();
-      resetInputs("kw");
-      query = kw ? { type: "keyword", kw } : { type: "browse" };
-      page = 1;
-      markActiveChip();
-      load();
-    }
-
-    function runIngredient() {
-      const ing = ingInput.value.trim();
-      if (!ing) {
-        toast("请输入食材名称，比如：土豆", "err");
-        ingInput.focus();
-        return;
-      }
-      resetInputs("ing");
-      query = { type: "ingredient", ing };
-      page = 1;
-      markActiveChip();
-      load();
-    }
-
-    function selectCategory(name) {
-      resetInputs();
-      query = { type: "category", cat: name };
-      page = 1;
-      markActiveChip();
-      load();
-    }
-
-    function selectMissing() {
-      resetInputs();
-      query = { type: "missing" };
-      page = 1;
-      markActiveChip();
-      load();
-    }
-
-    catBox.addEventListener("click", e => {
-      const b = e.target.closest(".chip");
-      if (!b) return;
-      if (b.dataset.kind === "all") runBrowse();
-      else if (b.dataset.kind === "missing") selectMissing();
-      else if (b.dataset.kind === "category") selectCategory(b.dataset.cat);
-    });
-
-    function renderQuickIngs() {
-      quickIngs.innerHTML = "<span class=\"quick-label\">热门食材：</span>" +
-        QUICK_INGS.map(x => `<button class="quick-tag" data-ing="${escapeHtml(x)}">${escapeHtml(x)}</button>`).join("");
-      quickIngs.addEventListener("click", e => {
-        const b = e.target.closest(".quick-tag");
-        if (!b) return;
-        ingInput.value = b.dataset.ing;
-        runIngredient();
-      });
-    }
-
-    function queryTitle() {
-      if (query.type === "ingredient") return `食材：${query.ing}`;
-      if (query.type === "keyword") return `菜名：${query.kw}`;
-      if (query.type === "category") return `分类：${query.cat}`;
-      if (query.type === "missing") return "待补全菜谱";
-      return "全部菜谱";
-    }
-
-    function updateResultBar(data) {
-      if (query.type === "browse") {
-        resultBar.style.display = "none";
-        return;
-      }
-      resultBar.style.display = "flex";
-      const from = data.total ? (page - 1) * PAGE_SIZE + 1 : 0;
-      const to = data.total ? Math.min(page * PAGE_SIZE, data.total) : 0;
-      resultTitle.innerHTML = `<span>${escapeHtml(queryTitle())}</span><em>共 ${fmt(data.total)} 道 · 第 ${from}–${to} 条</em>`;
-      btnClearFilter.style.display = "inline-flex";
-    }
-
-    function pageList(totalPages, cur) {
-      if (totalPages <= 7) return Array.from({ length: totalPages }, (_, i) => i + 1);
-      const nums = new Set([1, totalPages, cur - 1, cur, cur + 1]);
-      if (cur > 3) nums.add(cur - 2);
-      if (cur < totalPages - 2) nums.add(cur + 2);
-      const arr = [...nums].filter(n => n >= 1 && n <= totalPages).sort((a, b) => a - b);
-      const out = [];
-      let prev = 0;
-      arr.forEach(n => {
-        if (prev && n - prev > 1) out.push("...");
-        out.push(n);
-        prev = n;
-      });
-      return out;
-    }
-
-    function renderPager(data) {
-      const pages = Math.max(1, Math.ceil(data.total / PAGE_SIZE));
-      if (data.total <= PAGE_SIZE) {
-        pager.style.display = "none";
-        pager.innerHTML = "";
-        return;
-      }
-      pager.style.display = "flex";
-      const nums = pageList(pages, page);
-      let html = `<button class="pager-btn" data-page="${page - 1}" ${page <= 1 ? "disabled" : ""}>‹ 上一页</button>`;
-      nums.forEach(n => {
-        if (n === "...") html += '<span class="pager-gap">…</span>';
-        else html += `<button class="pager-btn num ${n === page ? "active" : ""}" data-page="${n}">${n}</button>`;
-      });
-      html += `<button class="pager-btn" data-page="${page + 1}" ${page >= pages ? "disabled" : ""}>下一页 ›</button>`;
-      html += `<span class="pager-info">第 ${page} / ${pages} 页</span>`;
-      pager.innerHTML = html;
-    }
-
-    pager.addEventListener("click", e => {
-      const b = e.target.closest("button[data-page]");
-      if (!b || b.disabled) return;
-      const next = Number(b.dataset.page);
-      if (!Number.isFinite(next) || next === page) return;
-      page = next;
-      load();
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    });
-
-    btnClearFilter.onclick = () => runBrowse();
-
-    async function load() {
-      skeleton(8);
-      statusEl.style.display = "none";
-      pager.style.display = "none";
-      try {
-        let url;
-        if (query.type === "ingredient") {
-          const params = new URLSearchParams({
-            ingredient: query.ing,
-            page: String(page),
-            page_size: String(PAGE_SIZE),
-          });
-          url = `/api/recipes/search?${params.toString()}`;
-        } else {
-          const params = new URLSearchParams({
-            page: String(page),
-            page_size: String(PAGE_SIZE),
-          });
-          if (query.type === "keyword") params.set("q", query.kw);
-          if (query.type === "category") params.set("category", query.cat);
-          if (query.type === "missing") params.set("detail", "missing");
-          url = `/api/recipes?${params.toString()}`;
-        }
-        const data = await api(url);
-        total = data.total;
-        grid.innerHTML = "";
-        if ((data.items || []).length === 0) {
-          statusEl.textContent = "没有找到菜谱，换个关键词或食材试试～";
-          statusEl.style.display = "block";
-          pager.style.display = "none";
-          updateResultBar(data);
-          return;
-        }
-        data.items.forEach(r => grid.appendChild(cardOf(r)));
-        updateResultBar(data);
-        renderPager(data);
-      } catch (e) {
-        grid.innerHTML = "";
-        statusEl.textContent = "加载失败：" + e.message;
-        statusEl.style.display = "block";
-        pager.style.display = "none";
-      }
-    }
-
-    // ---------------- 点餐 / 购物车 ----------------
-    function setCartCount(n) {
-      cartCount = Math.max(0, Number(n) || 0);
-      if (cartCount > 0) {
-        cartInfo.textContent = `已选 ${cartCount} 份`;
-        cartFloat.style.display = "flex";
-      } else {
-        cartFloat.style.display = "none";
-      }
-    }
-
-    async function refreshCart() {
-      try {
-        const me = await api("/api/auth/me");
-        if (!me) { setCartCount(0); return; }
-        const cart = await api("/api/cart");
-        setCartCount(cart.total_quantity || 0);
-      } catch (e) {
-        setCartCount(0);
-      }
-    }
-
-    async function addToCart(id, btn) {
-      if (btn) btn.disabled = true;
-      try {
-        const r = await api("/api/cart", { method: "POST", body: { recipe_id: id, quantity: 1 } });
-        setCartCount(r.total_quantity || cartCount + 1);
-        toast("已加入购物车，点右下角去结算", "ok");
-      } catch (e) {
-        if (e.status === 401) {
-          toast("请先登录再点餐", "err");
-          setTimeout(redirectToLogin, 800);
-        } else {
-          toast(e.message, "err");
-        }
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    }
-
-    document.getElementById("btnSearch").onclick = runKeyword;
-    document.getElementById("btnIngredient").onclick = runIngredient;
-    kwInput.addEventListener("keydown", e => { if (e.key === "Enter") runKeyword(); });
-    ingInput.addEventListener("keydown", e => { if (e.key === "Enter") runIngredient(); });
-
-    renderQuickIngs();
-    loadCats();
-    refreshCart();
-    load();
-  </script>
 </body>
 </html>
