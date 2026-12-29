@@ -276,6 +276,22 @@
   }
 
   // ---------------- 会话 / 购物车 ----------------
+  var L_USERS = "local_users";
+  var L_ORDERS = "local_orders";
+  var L_COMBOS = "local_combos";
+  function lget(key, def) {
+    try {
+      var v = localStorage.getItem(key);
+      return v ? JSON.parse(v) : def;
+    } catch (e) { return def; }
+  }
+  function lset(key, val) {
+    try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+  }
+  function localUsers() { return lget(L_USERS, {}); }
+  function localOrders() { return lget(L_ORDERS, []); }
+  function localCombos() { return lget(L_COMBOS, []); }
+
   function session() {
     try { return JSON.parse(localStorage.getItem("session_user") || "null"); } catch (e) { return null; }
   }
@@ -490,42 +506,68 @@
       if (uname.length < 3) return result(400, "用户名至少 3 个字符");
       if (String(body.password || "").length < 8) return result(400, "密码至少 8 个字符");
       if (!/^[\w\u4e00-\u9fa5.-]{3,64}$/.test(uname)) return result(400, "用户名含非法字符");
+      var users0 = localUsers();
+      if (users0[uname.toLowerCase()]) return result(400, "用户名已被占用");
+      if (email) {
+        for (var lk in users0) {
+          if (String(users0[lk].email || "").toLowerCase() === email.toLowerCase()) {
+            return result(400, "邮箱已被占用");
+          }
+        }
+      }
       var db = await loadDb();
-      if (db.users[uname.toLowerCase()]) return result(400, "用户名已被占用");
-      for (var uk in db.users) {
-        if (String(db.users[uk].email || "").toLowerCase() === email.toLowerCase()) {
-          return result(400, "邮箱已被占用");
+      if (db.users && db.users[uname.toLowerCase()]) return result(400, "用户名已被占用");
+      if (email) {
+        for (var uk in db.users) {
+          if (String(db.users[uk].email || "").toLowerCase() === email.toLowerCase()) {
+            return result(400, "邮箱已被占用");
+          }
         }
       }
       var salt = randHex(16);
       var hash = await pbkdf2(body.password, salt);
-      return ok({
+      var email2 = email || (uname + "@local");
+      var user0 = {
         username: uname,
-        email: email,
+        email: email2,
+        salt: salt,
+        hash: hash,
+        iterations: 150000,
         role: "user",
-        pending: true,
-        issue_url: newIssueUrl("[注册] " + uname, {
-          email: email || (uname + "@users.noreply.github.com"),
-          salt: salt,
-          hash: hash,
-          iterations: 150000,
-        }),
-      }, 201);
+        created_at: new Date().toISOString(),
+      };
+      users0[uname.toLowerCase()] = user0;
+      lset(L_USERS, users0);
+      var pub = { username: uname, email: email2, role: "user", created_at: user0.created_at };
+      setSession(pub);
+      return ok(pub, 201);
     }
     if (path === "/api/auth/login" && method === "POST") {
       var idf = String(body.username || "").trim();
       if (!idf) return result(400, "请输入用户名");
-      var db2 = await loadDb(true);
-      var rec = db2.users[idf.toLowerCase()] || null;
+      var lower = idf.toLowerCase();
+      var rec = null;
+      var lu = localUsers();
+      for (var k1 in lu) {
+        if (String(lu[k1].username || "").toLowerCase() === lower ||
+            String(lu[k1].email || "").toLowerCase() === lower) {
+          rec = lu[k1];
+          break;
+        }
+      }
       if (!rec) {
-        for (var uk2 in db2.users) {
-          if (String(db2.users[uk2].email || "").toLowerCase() === idf.toLowerCase()) {
-            rec = db2.users[uk2];
-            break;
+        var db2 = await loadDb(true);
+        rec = db2.users[lower] || null;
+        if (!rec) {
+          for (var uk2 in db2.users) {
+            if (String(db2.users[uk2].email || "").toLowerCase() === lower) {
+              rec = db2.users[uk2];
+              break;
+            }
           }
         }
       }
-      if (!rec) return result(401, "用户名或密码错误（若刚注册，请等 Actions 处理完 Issue 后再试）");
+      if (!rec) return result(401, "用户名或密码错误");
       var calc = await pbkdf2(body.password || "", rec.salt, rec.iterations || 150000);
       if (calc !== rec.hash) return result(401, "用户名或密码错误");
       var pub2 = {
@@ -607,19 +649,30 @@
           var r0 = cby[Number(id)];
           return { recipe_id: Number(id), recipe_title: r0 ? r0.title : null, quantity: cart2[id] };
         });
-        setCart({});
-        return ok({
-          id: null,
+        var oid = Date.now() * 1000 + Math.floor(Math.random() * 1000);
+        var newOrder = {
+          id: oid,
           username: me.username,
           status: "pending",
+          created_at: new Date().toISOString(),
           items: oitems,
-          pending: true,
-          issue_url: newIssueUrl("[下单] " + me.username, { items: oitems }),
-        }, 201);
+          local: true,
+        };
+        var allOrders = localOrders();
+        allOrders.push(newOrder);
+        lset(L_ORDERS, allOrders);
+        setCart({});
+        newOrder.issue_url = newIssueUrl("[下单] " + me.username, { items: oitems });
+        return ok(newOrder, 201);
       }
 
-      var db3 = await loadDb(true);
+      var db3 = await loadDb(false);
       var all = Object.keys(db3.orders).map(function (k) { return db3.orders[k]; });
+      localOrders().forEach(function (o) {
+        all.push(Object.assign({}, o, {
+          issue_url: newIssueUrl("[下单] " + o.username, { items: o.items }),
+        }));
+      });
 
       if (path === "/api/orders" && method === "GET") {
         return ok(all.filter(function (o) { return o.username === me.username; })
@@ -628,6 +681,9 @@
       m = path.match(/^\/api\/orders\/(\d+)$/);
       if (m && method === "GET") {
         var o1 = db3.orders[m[1]];
+        if (!o1) {
+          o1 = localOrders().filter(function (o) { return String(o.id) === String(m[1]); })[0] || null;
+        }
         if (!o1 || o1.username !== me.username) return result(404, "订单不存在");
         return ok(o1);
       }
@@ -640,14 +696,16 @@
 
       if (path === "/api/admin/orders" && method === "GET") {
         var st = query.get("status") || "";
-        var db4 = await loadDb(true);
-        return ok(Object.keys(db4.orders).map(function (k) { return db4.orders[k]; })
+        var db4 = await loadDb(false);
+        var adminAll = Object.keys(db4.orders).map(function (k) { return db4.orders[k]; });
+        localOrders().forEach(function (o) { adminAll.push(Object.assign({}, o, { local: true })); });
+        return ok(adminAll
           .filter(function (o) { return !st || o.status === st; })
           .sort(function (a, b) { return b.id - a.id; })
           .map(function (o) {
             return {
               id: o.id, user_id: o.username, username: o.username, status: o.status,
-              created_at: o.created_at, notified_at: o.notified_at, items: o.items,
+              created_at: o.created_at, notified_at: o.notified_at, items: o.items, local: !!o.local,
             };
           }));
       }
@@ -655,6 +713,14 @@
       if (m && method === "PATCH") {
         var valid = ["pending", "confirmed", "cancelled"];
         if (valid.indexOf(body.status) < 0) return result(400, "无效的订单状态");
+        var localList = localOrders();
+        var localOrder = localList.filter(function (o) { return String(o.id) === String(m[1]); })[0];
+        if (localOrder) {
+          localOrder.status = body.status;
+          localOrder.handled_at = new Date().toISOString();
+          lset(L_ORDERS, localList);
+          return ok({ id: Number(m[1]), status: body.status, local: true });
+        }
         var verb = body.status === "confirmed" ? "确认订单" : (body.status === "cancelled" ? "取消订单" : "重置订单");
         return ok({
           id: Number(m[1]),
@@ -686,8 +752,10 @@
       if (!me) return result(401, "请先登录");
 
       if (path === "/api/combos" && method === "GET") {
-        var db5 = await loadDb(true);
-        return ok(Object.keys(db5.combos).map(function (k) { return db5.combos[k]; })
+        var db5 = await loadDb(false);
+        var comboAll = Object.keys(db5.combos).map(function (k) { return db5.combos[k]; });
+        localCombos().forEach(function (c) { comboAll.push(c); });
+        return ok(comboAll
           .filter(function (c) { return c.username === me.username; })
           .sort(function (a, b) { return b.id - a.id; }));
       }
@@ -702,18 +770,28 @@
           return { recipe_id: Number(id), title: r ? r.title : null };
         });
         var title2 = String(body.title || "我的搭配");
-        return ok({
-          id: null,
+        var cid2 = Date.now() * 1000 + Math.floor(Math.random() * 1000);
+        var newCombo = {
+          id: cid2,
           username: me.username,
           title: title2,
           items: citems2,
-          pending: true,
-          issue_url: newIssueUrl("[保存搭配] " + me.username, { title: title2, items: citems2 }),
-        }, 201);
+          created_at: new Date().toISOString(),
+          local: true,
+        };
+        var cList = localCombos();
+        cList.push(newCombo);
+        lset(L_COMBOS, cList);
+        return ok(newCombo, 201);
       }
       m = path.match(/^\/api\/combos\/(\d+)$/);
       if (m && method === "DELETE") {
-        return ok({ pending: true, detail: "删除搭配请在 GitHub 仓库 data/store/combos 删除对应文件" });
+        var delId = String(m[1]);
+        var cList2 = localCombos().filter(function (c) {
+          return !(String(c.id) === delId && c.username === me.username);
+        });
+        lset(L_COMBOS, cList2);
+        return ok({ detail: "已删除" });
       }
     }
 
