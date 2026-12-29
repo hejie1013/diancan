@@ -406,14 +406,25 @@
 
     // ---- 按食材反查：读预生成的倒排表（600KB），不下 10MB 详情 ----
     if (path === "/api/recipes/search") {
-      var ing = (query.get("ingredient") || "").trim().toLowerCase();
+      var ingRaw = (query.get("ingredient") || "").trim().toLowerCase();
+      var terms = ingRaw.split(/[\s,，、+]+/).filter(function (x) { return x; });
       var page2 = Math.max(1, Number(query.get("page") || 1));
       var size2 = Math.max(1, Number(query.get("page_size") || 20));
       var map = await ingredients();
       var ids2 = [];
-      if (ing) {
-        Object.keys(map).forEach(function (k) {
-          if (k.toLowerCase().indexOf(ing) >= 0) ids2 = ids2.concat(map[k]);
+      if (terms.length) {
+        var sets = terms.map(function (term) {
+          var hitSet = {};
+          Object.keys(map).forEach(function (k) {
+            if (k.toLowerCase().indexOf(term) >= 0) {
+              (map[k] || []).forEach(function (id) { hitSet[id] = 1; });
+            }
+          });
+          return hitSet;
+        });
+        // 多个食材取交集：同时包含所有输入食材的菜谱
+        Object.keys(sets[0]).forEach(function (id) {
+          if (sets.every(function (s) { return s[id]; })) ids2.push(Number(id));
         });
       }
       var seen2 = {};
