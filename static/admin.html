@@ -29,8 +29,8 @@
     const STATUS = { pending: "待确认", confirmed: "已确认", cancelled: "已取消" };
     let current = "";
 
-    async function load() {
-      wrap.innerHTML = '<div class="empty">加载中…</div>';
+    async function load(silent = false) {
+      if (!silent) wrap.innerHTML = '<div class="empty">加载中…</div>';
       try {
         const url = "/api/admin/orders" + (current ? `?status=${current}` : "");
         const orders = await api(url);
@@ -85,7 +85,10 @@
         load();
       };
     });
-    document.getElementById("btnRefresh").onclick = load;
+    document.getElementById("btnRefresh").onclick = () => load();
+    // 新订单直接进入后台：每 8 秒自动刷新，切回页面时也立即刷新
+    setInterval(() => { if (!document.hidden) load(true); }, 8000);
+    window.addEventListener("focus", () => load(true));
 
     load();
   </script>
