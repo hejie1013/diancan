@@ -14,11 +14,11 @@
         <h1>登录</h1>
         <div class="field">
           <label>用户名或邮箱</label>
-          <input type="text" id="username" autocomplete="username">
+          <input type="text" id="username" autocomplete="username" placeholder="请输入用户名或邮箱">
         </div>
         <div class="field">
           <label>密码</label>
-          <input type="password" id="password" autocomplete="current-password">
+          <input type="password" id="password" autocomplete="current-password" placeholder="请输入密码">
         </div>
         <div class="form-msg" id="msg"></div>
         <button class="btn" style="width:100%" id="btn">登录</button>
@@ -32,21 +32,25 @@
   <script>
     renderNav("");
     const msg = document.getElementById("msg");
+    const btn = document.getElementById("btn");
     async function doLogin() {
       const username = document.getElementById("username").value.trim();
       const password = document.getElementById("password").value;
       msg.className = "form-msg"; msg.textContent = "";
-      if (!username || !password) { msg.className = "form-msg error"; msg.textContent = "请填写完整"; return; }
+      if (!username || !password) { msg.className = "form-msg error"; msg.textContent = "请填写用户名和密码"; return; }
+      btn.disabled = true; btn.textContent = "登录中…";
       try {
         await api("/api/auth/login", { method: "POST", body: { username, password } });
-        msg.className = "form-msg ok"; msg.textContent = "登录成功，跳转中…";
-        setTimeout(() => location.href = "/", 500);
+        msg.className = "form-msg ok"; msg.textContent = "登录成功，正在进入…";
+        setTimeout(afterLoginRedirect, 300);
       } catch (e) {
         msg.className = "form-msg error"; msg.textContent = e.message;
+        btn.disabled = false; btn.textContent = "登录";
       }
     }
-    document.getElementById("btn").onclick = doLogin;
+    btn.onclick = doLogin;
     document.getElementById("password").addEventListener("keydown", e => { if (e.key === "Enter") doLogin(); });
+    document.getElementById("username").addEventListener("keydown", e => { if (e.key === "Enter") document.getElementById("password").focus(); });
   </script>
 </body>
 </html>
