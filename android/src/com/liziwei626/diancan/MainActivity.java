@@ -67,7 +67,7 @@ public class MainActivity extends Activity implements NativeOrders.Host {
     private static final String CH_ADMIN = "admin_orders";
     private static final String CH_USER = "user_orders";
     private static final int REQ_NOTIFY = 1001;
-    private static final String BUNDLE_VERSION = "2.1";
+    private static final String BUNDLE_VERSION = "2.2";
 
     private FrameLayout root;
     private WebView webView;
@@ -128,7 +128,7 @@ public class MainActivity extends Activity implements NativeOrders.Host {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        s.setUserAgentString(s.getUserAgentString() + " DiancanNativeApp/2.1");
+        s.setUserAgentString(s.getUserAgentString() + " DiancanNativeApp/2.2");
         s.setBlockNetworkImage(false);
         webView.setBackgroundColor(0xfffffaf3);
         webView.setWebViewClient(new WebViewClient() {
@@ -386,7 +386,7 @@ public class MainActivity extends Activity implements NativeOrders.Host {
         try {
             c.setConnectTimeout(10000); c.setReadTimeout(16000); c.setRequestMethod(method);
             c.setInstanceFollowRedirects(false); c.setUseCaches(false);
-            c.setRequestProperty("Accept", "application/json"); c.setRequestProperty("User-Agent", "DiancanNative/2.1");
+            c.setRequestProperty("Accept", "application/json"); c.setRequestProperty("User-Agent", "DiancanNative/2.2");
             if (authorized && token != null) c.setRequestProperty("Authorization", "Bearer " + token);
             if (body != null) { c.setDoOutput(true); c.setRequestProperty("Content-Type", "application/json; charset=utf-8"); c.getOutputStream().write(body.toString().getBytes("UTF-8")); }
             int code = c.getResponseCode();
