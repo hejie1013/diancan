@@ -103,6 +103,117 @@ async function api(path, options = {}) {
   let changingSession = false;
   let account = null;
   let cartRevision = 0;
+  let renderedSessionToken = null;
+  function currentToken() {
+    try { return JSON.parse(localStorage.getItem("diancan.v2.account") || "null")?.token || null; }
+    catch (e) { return null; }
+  }
+  function pageLeaf(url) {
+    try {
+      const path = new URL(url, location.href).pathname;
+      if (path.endsWith("/")) return "index.html";
+      const leaf = path.split("/").pop();
+      return leaf || "index.html";
+    } catch (e) { return ""; }
+  }
+  function pageHref(name) {
+    return new URL(name + ".html", new URL(".", location.href)).pathname;
+  }
+  function homeHref() {
+    if (page === "home" && location.pathname.endsWith("/index.html") && location.search && !/[?&]from=/.test(location.search)) {
+      return location.pathname + location.search;
+    }
+    const filters = session("filters");
+    return pageHref("index") + (filters ? "?" + new URLSearchParams(filters).toString() : "");
+  }
+  function originLabel(leaf) {
+    return ({ "cart.html": "返回购物车", "orders.html": "返回订单", "admin.html": "返回后台", "combo.html": "返回搭配" })[leaf] || "返回选菜";
+  }
+  function rememberRecipeOrigin() {
+    if (page === "recipe") return;
+    const leaf = pageLeaf(location.pathname);
+    if (!/^(?:index\.html|combo\.html|cart\.html|orders\.html|admin\.html)$/.test(leaf)) return;
+    session("recipeOrigin", {
+      from: location.pathname + location.search,
+      scroll: Math.max(0, Math.round(window.scrollY)),
+      at: Date.now(),
+      token: currentToken() || ""
+    });
+  }
+  function recipeOrigin() {
+    const saved = session("recipeOrigin");
+    if (!saved || Date.now() - saved.at > 30 * 60 * 1000) return null;
+    const now = currentToken();
+    if (now && saved.token && now !== saved.token) return null;
+    try {
+      const target = new URL(saved.from, location.origin);
+      const leaf = pageLeaf(target.href);
+      if (target.origin === location.origin && !target.username && !target.password &&
+          /^(?:index\.html|combo\.html|cart\.html|orders\.html|admin\.html)$/.test(leaf)) {
+        return { from: target.pathname + target.search, leaf, scroll: Math.max(0, Number(saved.scroll) || 0) };
+      }
+    } catch (e) { /* 忽略无效历史记录 */ }
+    return null;
+  }
+  function nativeOrigin() {
+    if (page !== "recipe") return null;
+    const from = new URLSearchParams(location.search).get("from");
+    if (!["index", "cart", "orders", "admin", "combo"].includes(from)) return null;
+    return {
+      from: from === "index" ? homeHref() : pageHref(from), leaf: from + ".html",
+      native: ["cart", "orders", "admin"].includes(from)
+    };
+  }
+  function browseSearch() {
+    const pairs = [...new URLSearchParams(location.search).entries()].sort(([a], [b]) => a.localeCompare(b));
+    return new URLSearchParams(pairs).toString();
+  }
+  function saveBrowsePosition() {
+    if (page !== "home") return;
+    session("browse", { search: browseSearch(), scroll: Math.max(0, Math.round(window.scrollY)), at: Date.now() });
+  }
+  function restoredBrowsePosition() {
+    const saved = session("browse");
+    if (!saved || saved.search !== browseSearch() || !Number.isFinite(saved.scroll) ||
+        Date.now() - saved.at > 4 * 60 * 60 * 1000) return;
+    const y = saved.scroll;
+    if (!y) return;
+    let userMoved = false, attempts = 0, timer = 0;
+    const finish = () => {
+      userMoved = true;
+      clearTimeout(timer);
+      removeEventListener("wheel", finish);
+      removeEventListener("touchstart", finish);
+      removeEventListener("keydown", finish);
+      removeEventListener("pointerdown", finish);
+    };
+    addEventListener("wheel", finish, { passive: true });
+    addEventListener("touchstart", finish, { passive: true });
+    addEventListener("keydown", finish, { passive: true });
+    addEventListener("pointerdown", finish, { passive: true });
+    const apply = () => {
+      if (userMoved) return;
+      window.scrollTo(0, y);
+      if (++attempts < 8 && Math.abs(window.scrollY - y) > 2) timer = setTimeout(apply, 110);
+      else finish();
+    };
+    requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, y)));
+    timer = setTimeout(apply, 120);
+  }
+  window.addEventListener("pagehide", saveBrowsePosition);
+  document.addEventListener("click", event => {
+    const link = event.target.closest && event.target.closest("a[href]");
+    if (!link || page === "recipe" || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
+        ("button" in event && event.button !== 0)) return;
+    try {
+      const target = new URL(link.getAttribute("href") || "", location.href);
+      if (target.origin === location.origin && !target.username && !target.password &&
+          /(?:^|\/)recipe(?:\.html)?$/.test(target.pathname)) {
+        saveBrowsePosition();
+        rememberRecipeOrigin();
+      }
+    } catch (e) { /* 无效链接不改返回记录 */ }
+  }, true);
   function syncLabel() {
     const status = $("syncState");
     if (!status) return;
@@ -116,23 +227,25 @@ async function api(path, options = {}) {
     const admin = user && user.role === "admin";
     const nav = document.querySelector("header.nav");
     const current = key => page === key || (key === "home" && page === "recipe") ? ' aria-current="page"' : "";
+    const home = homeHref();
+    const origin = page === "recipe" ? (nativeOrigin() || recipeOrigin()) : null;
+    const brand = isHome ? home : origin ? origin.from : home;
+    const nativeBack = origin && origin.native ? " data-native-back" : "";
+    const brandLabel = isHome ? icon("home") + "菜谱小站" :
+      icon("back") + (origin ? originLabel(origin.leaf) : "返回选菜");
     nav.innerHTML = `<div class="topbar">
-      <a href="/" class="brand" data-home>${isHome ? icon("home") + "菜谱小站" : icon("back") + "返回选菜"}</a>
+      <a href="${brand}" class="brand" data-home${nativeBack}>${brandLabel}</a>
       ${user ? `<span class="account" title="${esc(user.username)}">${esc(user.username)}</span><span id="syncState" role="status" hidden></span><button class="text-btn" id="logout">退出</button>` :
         `<a class="text-btn" href="https://diancan-live.hejieyanghomei520.workers.dev/app/latest.apk" download>更新 APP</a><a class="text-btn" id="login" href="/login">登录</a>`}
     </div>
     <nav class="dock" aria-label="主要导航">
-      <a href="/" data-home${current("home")}>${icon("home")}选菜</a>
+      <a href="${home}" data-home${current("home")}>${icon("home")}选菜</a>
       <a href="/combo"${current("combo")}>${icon("combo")}搭配</a>
       <a href="/cart"${current("cart")}>${icon("cart")}购物车<span id="cartCount" class="badge" hidden></span></a>
       <a href="/orders"${current("orders")}>${icon("orders")}我的订单</a>
       ${admin ? `<a href="/admin/orders" class="admin-tag"${current("admin")}>${icon("admin")}后台<span id="adminCount" class="badge" hidden></span></a>` : ""}
     </nav>`;
-    const filters = session("filters");
-    if (!isHome && filters) {
-      const query = new URLSearchParams(filters).toString();
-      document.querySelectorAll("[data-home]").forEach(a => a.setAttribute("href", a.getAttribute("href") + "?" + query));
-    }
+    if (page !== "recipe" || !origin) document.querySelectorAll(".dock [data-home]").forEach(a => a.setAttribute("href", home));
     if (user) {
       $("logout").onclick = logout;
       const footer = document.createElement("footer");
@@ -152,6 +265,8 @@ async function api(path, options = {}) {
       session("login", null);
       session("filters", null);
       session("feedback", null);
+      session("browse", null);
+      session("recipeOrigin", null);
       location.href = "/";
     } catch (e) {
       changingSession = false;
@@ -321,7 +436,7 @@ async function api(path, options = {}) {
     const ingredients = ["土豆", "鸡蛋", "番茄", "牛肉", "豆腐", "茄子", "排骨", "鸡肉", "虾", "青椒"];
     quick.innerHTML = '<span class="quick-label">常用食材</span>' + ingredients.map(x => `<button data-ing="${x}">${x}</button>`).join("");
     const split = text => [...new Set(text.trim().split(/[\s,，、+＋]+/).filter(Boolean))];
-    let criteria = {}, revision = 0;
+    let criteria = {}, revision = 0, firstResult = false;
     const highlight = categories(() => criteria.category, c => search(c));
     function fromUrl() {
       const params = new URLSearchParams(location.search);
@@ -342,6 +457,7 @@ async function api(path, options = {}) {
       const url = location.pathname + (query ? "?" + query : "");
       if (url !== location.pathname + location.search) history[replace ? "replaceState" : "pushState"](null, "", url);
       session("filters", query);
+      document.querySelectorAll("header.nav [data-home]").forEach(a => a.setAttribute("href", url));
       highlight();
       quick.querySelectorAll("[data-ing]").forEach(b => setActive(b, split(ing.value).includes(b.dataset.ing)));
       renderPage();
@@ -376,6 +492,10 @@ async function api(path, options = {}) {
         const last = Math.max(1, Math.ceil(data.total / size));
         if (page > last) { search(category, last, true); return; }
         grid.innerHTML = data.items.map(card).join("");
+        if (!firstResult) {
+          firstResult = true;
+          restoredBrowsePosition();
+        }
         if (!data.items.length) {
           status.hidden = false;
           status.textContent = "没有找到同时符合条件的菜谱，试试减少筛选条件。";
@@ -414,7 +534,7 @@ async function api(path, options = {}) {
       const b = e.target.closest("[data-add]");
       if (b) addDish(b);
     };
-    window.addEventListener("popstate", fromUrl);
+    window.addEventListener("popstate", () => { firstResult = false; fromUrl(); });
     fromUrl();
   }
 
@@ -425,7 +545,7 @@ async function api(path, options = {}) {
     const sources = { xiachufang: "下厨房", douguo: "豆果美食", xiangha: "香哈", howtocook: "开源菜谱", manual: "本地" };
     let revision = 0;
     if (!positive(initial)) {
-      wrap.innerHTML = `<div class="empty">${initial ? "菜谱不存在" : "缺少菜谱编号"}，<a href="/">返回选菜</a></div>`;
+      wrap.innerHTML = `<div class="empty">${initial ? "菜谱不存在" : "缺少菜谱编号"}，<a href="${homeHref()}">返回选菜</a></div>`;
       return;
     }
     function content(r) {
@@ -485,7 +605,7 @@ async function api(path, options = {}) {
         }
       } catch (e) {
         if (request !== revision) return;
-        if (!area && e.status === 404) wrap.innerHTML = '<div class="empty">菜谱不存在，<a href="/">返回选菜</a></div>';
+        if (!area && e.status === 404) wrap.innerHTML = `<div class="empty">菜谱不存在，<a href="${homeHref()}">返回选菜</a></div>`;
         else failed(area || wrap, e, () => select(id));
       }
     }
@@ -516,8 +636,14 @@ async function api(path, options = {}) {
     if (kind === "session") { location.reload(); return; }
     readers.forEach((run, key) => { if (kind === key || kind === "refresh") run(); });
   });
-  // 浏览器的往返缓存可能包含上一个账号的数据与已完成的按钮状态。
-  window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
+  // 返回详情时保留原筛选、页码和滚动位置；只有登录账号变了才重载。
+  window.addEventListener("pageshow", e => {
+    if (!e.persisted || currentToken() !== renderedSessionToken) {
+      if (e.persisted) location.reload();
+      return;
+    }
+    if (page === "home") restoredBrowsePosition();
+  });
 
   function cartPage() {
     const wrap = $("wrap"), note = $("note"), submit = $("btnOrder");
@@ -915,6 +1041,7 @@ async function api(path, options = {}) {
     let authError;
     try { account = await api("/api/auth/me"); }
     catch (e) { if (e.status !== 401) authError = e; }
+    renderedSessionToken = currentToken();
     renderNav(account);
     if (!account && privatePage) {
       if (authError) failed(document.querySelector("main"), authError, () => location.reload());

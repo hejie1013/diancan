@@ -42,6 +42,7 @@ public final class NativeOrders {
         void api(String method, String path, JSONObject body, Reply cb);
         void navigate(String page);
         void toast(String text);
+        void back();
     }
 
     public interface Reply {
@@ -64,6 +65,8 @@ public final class NativeOrders {
     private final Host host;
     private Screen current;
     private String draft = "";
+    private String currentPage;
+    private String currentOrderId;
 
     public NativeOrders(Activity activity, Host host) {
         this.activity = activity;
@@ -72,11 +75,21 @@ public final class NativeOrders {
 
     public View show(String page, String orderId) {
         dispose();
+        currentPage = page;
+        currentOrderId = orderId == null ? "" : orderId;
         Screen screen = new Screen(page, orderId);
         current = screen;
         screen.build();
         screen.load();
         return screen.root;
+    }
+
+    /** Reuse a page kept alive while a recipe detail is open above it. */
+    public View resume(String page, String orderId) {
+        String order = orderId == null ? "" : orderId;
+        if (current == null || !page.equals(currentPage) || !order.equals(currentOrderId)) return null;
+        current.load();
+        return current.root;
     }
 
     /** Called by the host's event stream, including on return to the foreground. */
@@ -87,6 +100,8 @@ public final class NativeOrders {
     public void dispose() {
         Screen old = current;
         current = null;
+        currentPage = null;
+        currentOrderId = null;
         if (old != null) {
             old.closeDialog();
             old.hideKeyboard();
@@ -143,10 +158,18 @@ public final class NativeOrders {
                 if (!cart && adapter != null) adapter.resize(width - 2 * side);
             });
             LinearLayout header = row();
+            TextView back = action("‹ 返回", FLAME, WHITE, v -> {
+                if (active() && !writing) host.back();
+            });
+            back.setTextSize(14);
+            back.setPadding(dp(8), dp(8), dp(10), dp(8));
+            header.addView(back, new LinearLayout.LayoutParams(WRAP, WRAP));
+            LinearLayout.LayoutParams titleParams = weight();
+            titleParams.leftMargin = dp(10);
             LinearLayout title = column();
             title.addView(text(cart ? "购物车" : admin ? "接单管理" : "我的订单", 24, INK, true));
             title.addView(summary);
-            header.addView(title, weight());
+            header.addView(title, titleParams);
             header.addView(refreshButton);
             add(root, header, 0, 8);
             if (!cart) buildFilters();
