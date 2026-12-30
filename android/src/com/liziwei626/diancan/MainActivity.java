@@ -67,12 +67,15 @@ public class MainActivity extends Activity implements NativeOrders.Host {
     private static final String CH_ADMIN = "admin_orders";
     private static final String CH_USER = "user_orders";
     private static final int REQ_NOTIFY = 1001;
-    private static final String BUNDLE_VERSION = "2.0";
+    private static final String BUNDLE_VERSION = "2.1";
 
     private FrameLayout root;
     private WebView webView;
     private NativeOrders nativeOrders;
     private String nativePage;
+    private String detailReturnPage;
+    private String detailReturnOrder;
+    private String currentWebUrl = "";
     private AlertDialog closeDialog;
     private String nativeOrderId;
     private String username;
@@ -125,7 +128,7 @@ public class MainActivity extends Activity implements NativeOrders.Host {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        s.setUserAgentString(s.getUserAgentString() + " DiancanNativeApp/2.0");
+        s.setUserAgentString(s.getUserAgentString() + " DiancanNativeApp/2.1");
         s.setBlockNetworkImage(false);
         webView.setBackgroundColor(0xfffffaf3);
         webView.setWebViewClient(new WebViewClient() {
@@ -144,6 +147,11 @@ public class MainActivity extends Activity implements NativeOrders.Host {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                currentWebUrl = url == null ? "" : url;
+                if (!"recipe.html".equals(pageLeaf(currentWebUrl))) {
+                    detailReturnPage = null;
+                    detailReturnOrder = null;
+                }
                 // Native container can open a local cart/orders/admin page without a web round trip.
                 injectSession(view);
             }
@@ -266,24 +274,52 @@ public class MainActivity extends Activity implements NativeOrders.Host {
     }
 
     private void nativeView(String page, String orderId) {
+        nativeView(page, orderId, false);
+    }
+
+    private void nativeView(String page, String orderId, boolean backFromDetail) {
         if ("cart".equals(page) || "orders".equals(page) || "admin".equals(page)) {
+            String requestedOrder = orderId;
+            if (backFromDetail && requestedOrder == null && detailReturnPage != null && page.equals(detailReturnPage)) {
+                requestedOrder = detailReturnOrder;
+            }
+            boolean returningFromDetail = backFromDetail && "recipe.html".equals(pageLeaf(currentWebUrl)) &&
+                    detailReturnPage != null && page.equals(detailReturnPage);
+            detailReturnPage = null;
+            detailReturnOrder = null;
+            if (returningFromDetail && webView != null && webView.canGoBack()) webView.goBack();
             nativePagesHideWeb(true);
-            if (nativeOrders == null) nativeOrders = new NativeOrders(this, this);
-            nativePage = page; nativeOrderId = orderId;
-            View view = nativeOrders.show(page, orderId);
+            nativePage = page; nativeOrderId = requestedOrder;
+            View view = nativeOrders == null ? null : nativeOrders.resume(page, requestedOrder);
+            if (view == null) {
+                if (nativeOrders == null) nativeOrders = new NativeOrders(this, this);
+                view = nativeOrders.show(page, requestedOrder);
+            }
             if (view.getParent() == null) root.addView(view, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             view.setVisibility(View.VISIBLE);
             if (Build.VERSION.SDK_INT >= 28) view.setAccessibilityPaneTitle("admin".equals(page) ? "接单管理" : "cart".equals(page) ? "购物车" : "我的订单");
             return;
         }
+        String previousNative = nativePage;
+        String previousOrder = nativeOrderId;
+        boolean keepNative = nativeOrders != null &&
+                ("cart".equals(previousNative) || "orders".equals(previousNative) || "admin".equals(previousNative)) &&
+                page != null && page.startsWith("recipe?id=");
         nativePage = null;
-        if (nativeOrders != null) { nativeOrders.dispose(); nativeOrders = null; }
+        if (!keepNative && nativeOrders != null) { nativeOrders.dispose(); nativeOrders = null; }
         String url;
         if (page == null || page.isEmpty() || "index".equals(page) || "home".equals(page) || "recipe".equals(page)) url = HOME;
         else if ("login".equals(page)) url = HOME + "login.html";
         else if ("combo".equals(page)) url = HOME + "combo.html";
         else if ("register".equals(page)) url = HOME + "register.html";
-        else if (page.startsWith("recipe?id=") && page.substring(10).matches("\\d+")) url = HOME + "recipe.html?id=" + page.substring(10);
+        else if (page.startsWith("recipe?id=") && page.substring(10).matches("\\d+")) {
+            url = HOME + "recipe.html?id=" + page.substring(10);
+            if ("cart".equals(previousNative) || "orders".equals(previousNative) || "admin".equals(previousNative)) {
+                detailReturnPage = previousNative;
+                detailReturnOrder = previousOrder;
+                url += "&from=" + previousNative;
+            }
+        }
         else if (page.startsWith(HOME)) url = page;
         else if (page.startsWith("https://") || page.startsWith("http://")) {
             try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(page))); } catch (Exception e) { toast("没有可处理此链接的应用"); }
@@ -291,6 +327,21 @@ public class MainActivity extends Activity implements NativeOrders.Host {
         } else url = HOME;
         nativePagesHideWeb(false);
         loadBrowser(url);
+    }
+    private static String pageLeaf(String url) {
+        try {
+            String path = Uri.parse(url == null ? "" : url).getPath();
+            if (path == null) return "";
+            int slash = path.lastIndexOf('/');
+            return slash < 0 ? path : path.substring(slash + 1);
+        } catch (Exception e) { return ""; }
+    }
+    private void showBrowser() {
+        if (nativeOrders != null) nativeOrders.dispose();
+        nativeOrders = null;
+        nativePage = null;
+        nativeOrderId = null;
+        nativePagesHideWeb(false);
     }
     private void nativePagesHideWeb(boolean hide) {
         if (webView != null) webView.setVisibility(hide ? View.GONE : View.VISIBLE);
@@ -335,7 +386,7 @@ public class MainActivity extends Activity implements NativeOrders.Host {
         try {
             c.setConnectTimeout(10000); c.setReadTimeout(16000); c.setRequestMethod(method);
             c.setInstanceFollowRedirects(false); c.setUseCaches(false);
-            c.setRequestProperty("Accept", "application/json"); c.setRequestProperty("User-Agent", "DiancanNative/2.0");
+            c.setRequestProperty("Accept", "application/json"); c.setRequestProperty("User-Agent", "DiancanNative/2.1");
             if (authorized && token != null) c.setRequestProperty("Authorization", "Bearer " + token);
             if (body != null) { c.setDoOutput(true); c.setRequestProperty("Content-Type", "application/json; charset=utf-8"); c.getOutputStream().write(body.toString().getBytes("UTF-8")); }
             int code = c.getResponseCode();
@@ -521,8 +572,12 @@ public class MainActivity extends Activity implements NativeOrders.Host {
         }
     }
 
-    @Override public void navigate(String page) { main.post(() -> nativeView(page, null)); }
+    @Override public void navigate(String page) {
+        if ("back".equals(page)) { main.post(this::onBackPressed); return; }
+        main.post(() -> nativeView(page, null));
+    }
     @Override public void toast(String text) { main.post(() -> Toast.makeText(this, text, Toast.LENGTH_SHORT).show()); }
+    @Override public void back() { main.post(this::onBackPressed); }
 
     // Keep Browser for catalogue/login and native views for live account operations.
     private class WebBridge {
@@ -542,6 +597,9 @@ public class MainActivity extends Activity implements NativeOrders.Host {
         @JavascriptInterface public void logout() { main.post(MainActivity.this::clearSession); }
         @JavascriptInterface public void navigate(final String page, final String id) { MainActivity.this.navigate(page + (id == null ? "" : "?id=" + id)); }
         @JavascriptInterface public void openNative(final String page) { main.post(() -> nativeView(page, null)); }
+        @JavascriptInterface public void openNativeBack(final String page) {
+            main.post(() -> nativeView(page, null, true));
+        }
         @JavascriptInterface public void checkUpdate() { main.post(() -> updater.check(true)); }
         @JavascriptInterface public void reply(final String key, final String payload) {
             main.post(() -> { if (webView != null) webView.evaluateJavascript("(function(){window.DiancanAppReply&&window.DiancanAppReply(" + jsonString(key) + "," + jsonString(payload) + ");})();", null); });
@@ -592,7 +650,12 @@ public class MainActivity extends Activity implements NativeOrders.Host {
     }
 
     @Override public void onBackPressed() {
-        if (nativePage != null) { nativeView("index", null); return; }
+        if (nativePage != null) { showBrowser(); return; }
+        if (detailReturnPage != null && "recipe.html".equals(pageLeaf(currentWebUrl))) {
+            String page = detailReturnPage, order = detailReturnOrder;
+            nativeView(page, order, true);
+            return;
+        }
         if (webView != null && webView.canGoBack()) webView.goBack(); else super.onBackPressed();
     }
 

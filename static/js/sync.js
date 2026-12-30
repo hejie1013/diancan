@@ -150,7 +150,10 @@
         if(u.origin!==location.origin)return;
         const name=u.pathname.split('/').pop();
         if(name==='cart.html'||name==='orders.html'||name==='admin.html'){
-          e.preventDefault();native.openNative(name.replace('.html',''));
+          if(a.classList.contains('brand')&&!a.hasAttribute('data-native-back'))return;
+          e.preventDefault();
+          if(a.hasAttribute('data-native-back')&&typeof native.openNativeBack==='function')native.openNativeBack(name.replace('.html',''));
+          else native.openNative(name.replace('.html',''));
         }
       }catch(err){}
     },true);
